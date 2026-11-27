@@ -184,6 +184,20 @@
     .flash li > div, .step-body > p, .step-body .callout { max-width:96ch; }
   }
   .learn { margin:16px 0 0; }
+  /* optional Filter Control form (step 3) */
+  .fc { margin:0 0 16px; padding:14px 16px; border:1px solid var(--line); border-radius:8px; background:var(--surface-2); }
+  .fc-toggle { display:grid; grid-template-columns:22px 1fr; gap:12px; align-items:start; cursor:pointer; }
+  .fc-toggle input { width:20px; height:20px; margin:3px 0 0; accent-color:var(--accent); }
+  .fc-presets { display:flex; flex-wrap:wrap; gap:8px; margin:14px 0 4px; }
+  .fc-presets .btn { padding:8px 14px; font-weight:600; font-size:.92rem; }
+  .fc-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(240px, 1fr)); gap:16px 22px; margin:14px 0 0; }
+  .fc-field label { display:block; font-weight:700; }
+  .fc-field .hint { display:block; margin-top:2px; }
+  .fc-field input[type=range] { width:100%; accent-color:var(--accent); margin:8px 0 0; }
+  .fc-field select { width:100%; margin-top:6px; font:inherit; padding:8px 10px; border-radius:6px; border:1px solid var(--line); background:var(--surface); color:var(--text); }
+  .fc-out { font-variant-numeric:tabular-nums; color:var(--accent-strong); font-weight:700; }
+  .fc-sum { margin:12px 0 0; padding-left:20px; } .fc-sum li { margin:3px 0; }
+  .fc.busy .fc-sum { opacity:.5; }
   /* Donate (Ko-fi). Pink + heart: a colour no other element on this page uses (red = danger, amber = warning, blue = main action).
      Desktop: a quiet outlined pill is always visible bottom-right.
      Mobile: no floating button (it would cover the flashing instructions); a plain link sits in the header instead. */
@@ -296,6 +310,37 @@
         <h2>Download the patched firmware</h2>
         <p class="placeholder" id="s3wait">Waiting for your firmware file in step 2.</p>
         <div id="s3ready" hidden>
+          <div class="fc" id="fc">
+            <label class="fc-toggle"><input type="checkbox" id="fcOn">
+              <span><strong>Optional: Filter Control</strong><br><span class="hint">Also change the Parameters filter (the PARAMETER knob with the filter assigned): its resonance and where the high-pass sweep goes. Separate from the USB fix, <strong>off by default</strong>. <a href="https://github.com/WhatMeansGithub/DN-X1700/blob/master/docs/filter-control.md" target="_blank" rel="noopener">What the settings mean</a>.</span></span></label>
+            <div id="fcBox" hidden>
+              <div class="callout warn"><strong>Untested on a real DN-X600.</strong> The same filter change was confirmed on a real DN-X1700 (set from a menu there), but nobody has flashed it to a DN-X600 yet, and the DN-X600 has no menu: the values you choose here are fixed in the firmware, and changing them later means flashing again. It rewrites the mixer's DSP program package, so it adds a little flashing risk on top of the USB fix, and the sound may not be what you expect. Leave it off unless you are happy to be the first.</div>
+              <div class="fc-presets">
+                <button class="btn secondary" type="button" id="fcDefaults">Filter Control defaults</button>
+                <button class="btn secondary" type="button" id="fcStock">Denon stock</button>
+              </div>
+              <div class="fc-grid">
+                <div class="fc-field"><label for="fcLp">LPF Reso: <span class="fc-out" id="fcLpOut"></span></label>
+                  <input type="range" id="fcLp" min="0" max="100" step="2" value="28">
+                  <span class="hint">Resonance of the low-pass side (knob left of centre). 0 % is a plain filter. Denon's stock: 52 %. Default 28 %.</span></div>
+                <div class="fc-field"><label for="fcHp">HPF Reso: <span class="fc-out" id="fcHpOut"></span></label>
+                  <input type="range" id="fcHp" min="0" max="100" step="2" value="22">
+                  <span class="hint">Resonance of the high-pass side (knob right of centre). Denon's stock: 52 %. Default 22 %.</span></div>
+                <div class="fc-field"><label for="fcGate">HPF Gate</label>
+                  <select id="fcGate"></select>
+                  <span class="hint">Where the high-pass resonance starts. Below it there is none; above it it fades in over ten knob steps. Off = from the very start. Denon's stock: about 400 Hz.</span></div>
+                <div class="fc-field"><label for="fcRange">HPF Range</label>
+                  <select id="fcRange"></select>
+                  <span class="hint">How fast the high-pass opens up: the cutoff at the halfway point of the high-pass half of the knob. It always runs from 20 Hz to 20 kHz. Stock = Denon's curve. Default 20-600.</span></div>
+              </div>
+              <p class="hint" style="margin:12px 0 0"><strong>Turn the volume down</strong> when you try resonance above about 70 %: the peak at the cutoff gets loud, especially with the low-pass at a low cutoff.</p>
+              <div id="fcMsg" aria-live="polite"></div>
+              <strong style="display:block;margin-top:12px">What will change</strong>
+              <ul class="fc-sum" id="fcSum"></ul>
+              <label class="ack" id="fcAckBox" style="margin:14px 0 0"><input type="checkbox" id="fcAck">
+                <span>I understand Filter Control is untested on a real DN-X600, that the values are fixed in the firmware and the DSP data is rewritten, and that I alone am responsible for the outcome.</span></label>
+            </div>
+          </div>
           <label class="ack"><input type="checkbox" id="ack">
             <span>I have read the warnings. I understand this fix has been confirmed by only one DN-X600 owner, that flashing can permanently damage my mixer, that my settings will be reset, and that I alone am responsible for the outcome.</span></label>
           <button class="btn big" id="dl" disabled>
@@ -392,6 +437,8 @@
 
 <script src="patches.js"></script>
 <script src="../patcher.js"></script>
+<script src="../zdeflate.js?v=1"></script>
+<script src="../dspfilter.js?v=1"></script>
 <script src="../dnflash.js?v=2"></script>
 <script>
 (function () {
@@ -402,6 +449,10 @@
   const CHECK = '<svg viewBox="0 0 24 24" fill="none" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5 9-10"/></svg>';
   const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   let wfUpdate = () => {};              // set by the browser flasher below
+  let wfRefresh = () => {};
+  let extraOk = () => true;             // false while Filter Control is chosen but not acknowledged: blocks download and flashing of the patched file
+  let patchedDesc = () => 'verified. This is the Mac USB fix.';
+  let base = null;                      // the USB-fix-only result; patched = base, or base + Filter Control
   let patched = null, origFw = null, url = null, started = false, stage = 'waiting';   // started: the user has been to Denon's download or added a file
 
   function setSteps(next) {             // next: 'waiting' | 'verified'
@@ -416,7 +467,7 @@
   $('s1').querySelector('a.btn').addEventListener('click', () => { started = true; setSteps(stage); });
 
   function reset() {
-    patched = null; origFw = null; ack.checked = false; dl.disabled = true; $('saved').hidden = true; msg.innerHTML = ''; input.value = '';
+    patched = null; base = null; origFw = null; ack.checked = false; dl.disabled = true; $('saved').hidden = true; msg.innerHTML = ''; input.value = '';
     drop.classList.remove('busy'); $('droptitle').textContent = 'Drop the firmware file here';
     wfUpdate();
     setSteps('waiting');
@@ -450,19 +501,113 @@
       'Checked the result against the reference build (sha256 ' + result.sha256.slice(0, 8) + '...).'
     ].map((t) => '<li>' + CHECK + '<span>' + t + '</span></li>').join('');
     $('fname').textContent = file.name;
-    $('sha').textContent = result.sha256;
-    $('nchanges').textContent = result.changes.length + ' changes and the checksum word';
-    const rows = result.changes.map((c) => '<tr><td><code>0x' + c.offset.toString(16) + '</code></td><td><code>' + c.old + '</code></td><td><code>' + c.new + '</code></td><td>' + esc(c.reason) + '</td></tr>');
-    rows.push('<tr><td><code>0x' + (P.size - 4).toString(16) + '</code></td><td><code>' + result.checksumWord.old + '</code></td><td><code>' + result.checksumWord.new + '</code></td><td>Checksum (CRC-32). Denon\'s updater refuses files whose checksum is wrong.</td></tr>');
-    document.querySelector('#changes tbody').innerHTML = rows.join('');
+    base = result;
+    showPatched(result);
     wfUpdate();
     setSteps('verified');
+    if (fcActive(true)) scheduleBuild(0);
     $('s3').scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'center' });
   }
 
-  ack.addEventListener('change', () => { dl.disabled = !(ack.checked && patched); });
+  function showPatched(result) {
+    $('sha').textContent = result.sha256;
+    $('nchanges').textContent = result.changes.length + ' changes and the checksum word';
+    const rows = result.changes.map((c) => '<tr><td><code>0x' + c.offset.toString(16) + '</code></td><td><code>' + esc(c.old) + '</code></td><td><code>' + esc(c.new) + '</code></td><td>' + esc(c.reason) + '</td></tr>');
+    rows.push('<tr><td><code>0x' + (P.size - 4).toString(16) + '</code></td><td><code>' + result.checksumWord.old + '</code></td><td><code>' + result.checksumWord.new + '</code></td><td>Checksum (CRC-32). Denon\'s updater refuses files whose checksum is wrong.</td></tr>');
+    document.querySelector('#changes tbody').innerHTML = rows.join('');
+    updateDl();
+  }
+  const updateDl = () => { dl.disabled = !(ack.checked && patched && extraOk()); };
+
+  // ---- optional Filter Control (baked into the DSP data in the browser; see ../dspfilter.js) ----
+  const DS = window.DSPFILTER;
+  const fcDefaults = { lp: 28, hp: 22, gate: '400', range: '600' }, fcStockVals = { lp: 52, hp: 52, gate: '400', range: 'stock' };
+  const fcForm = () => ({ lpPercent: +$('fcLp').value, hpPercent: +$('fcHp').value, gate: $('fcGate').value, range: $('fcRange').value });
+  const fcIsStock = () => { const f = fcForm(); return DS.isStock({ lpPercent: f.lpPercent, hpPercent: f.hpPercent, gate: f.gate, range: f.range }); };
+  function fcActive(ignoreStock) { return !!DS && $('fcOn').checked && (ignoreStock || !fcIsStock()); }
+  let fcSeq = 0, fcTimer = 0, fcInfo = null, fcError = '';
+  extraOk = () => !fcActive() || ($('fcAck').checked && !fcError);
+
+  function fcFill() {
+    $('fcGate').innerHTML = '<option value="off">Off (resonance from the start)</option>' + DS.GATE_HZ.map((h) => '<option value="' + h + '">' + h + ' Hz</option>').join('');
+    $('fcRange').innerHTML = '<option value="stock">Stock (Denon: 60 Hz to 20 kHz)</option>' + DS.MIDS.map((m) => '<option value="' + m + '">20-' + m + ' Hz</option>').join('');
+  }
+  function fcSet(v) { $('fcLp').value = v.lp; $('fcHp').value = v.hp; $('fcGate').value = v.gate; $('fcRange').value = v.range; fcChanged(); }
+  function fcOut() {
+    const f = fcForm();
+    $('fcLpOut').textContent = f.lpPercent + ' %'; $('fcHpOut').textContent = f.hpPercent + ' %';
+  }
+  function fcSummary() {
+    const f = fcForm(), v = DS.fromForm(f), li = [];
+    const res = (p, r) => p + ' % (resonance ' + r.toFixed(2) + '), Denon: 52 %';
+    li.push('USB fix: unchanged (the same ' + P.patchSets.length + ' patches as without Filter Control).');
+    if (DS.isStock(f)) {
+      li.push('These are Denon\'s own filter values, so the DSP data is <strong>left exactly as Denon made it</strong>: the file is the same as without Filter Control.');
+      $('fcSum').innerHTML = li.map((t) => '<li>' + t + '</li>').join(''); return;
+    }
+    li.push('Low-pass resonance: <strong>' + res(f.lpPercent, v.lp) + '</strong>.');
+    li.push('High-pass resonance: <strong>' + res(f.hpPercent, v.hp) + '</strong>.');
+    if (v.gate === 'off') li.push('High-pass resonance gate: <strong>off</strong>, the resonance is there from the first step of the sweep (Denon: starts at about 400 Hz).');
+    else li.push('High-pass resonance gate: starts at about <strong>' + (fcInfo ? Math.round(fcInfo.gateHz) : v.gate) + ' Hz</strong>' + (fcInfo ? ' (the nearest knob step to the ' + v.gate + ' Hz you chose)' : '') + ', fading in over ten knob steps (Denon: about 400 Hz).');
+    if (v.range === 'stock') li.push('High-pass sweep: Denon\'s own curve (60 Hz at the first step, about 1.1 kHz halfway, 20 kHz at the end).');
+    else li.push('High-pass sweep: 20 Hz at the first step, <strong>' + v.range + ' Hz halfway</strong>, 20 kHz at the end (Denon: 60 Hz, about 1.1 kHz, 20 kHz).');
+    li.push('Only the DSP\'s filter data and five constants in its program are rewritten' + (fcInfo ? ' (' + fcInfo.slack + ' bytes of space to spare in its package)' : '') + '. No code that runs on the mixer\'s main processor is added.');
+    if (fcError) li.push('<strong style="color:var(--danger)">' + esc(fcError) + '</strong>');
+    $('fcSum').innerHTML = li.map((t) => '<li>' + t + '</li>').join('');
+  }
+  function fcChanged() {                  // any control moved
+    fcOut();
+    $('fcBox').hidden = !$('fcOn').checked;
+    $('fcAckBox').hidden = !fcActive();
+    fcInfo = null; fcError = ''; fcSeq++; clearTimeout(fcTimer);
+    $('fc').classList.remove('busy');
+    if (base) {
+      if (fcActive()) { patched = null; $('sha').textContent = 'being built ...'; }
+      else { patched = base; showPatched(base); }
+      wfUpdate();
+    }
+    fcSummary(); updateDl(); wfRefresh();
+    if (base && fcActive()) scheduleBuild(120);
+  }
+  function scheduleBuild(ms) { clearTimeout(fcTimer); fcTimer = setTimeout(fcBuild, ms); }
+  async function fcBuild() {
+    if (!base || !fcActive()) return;
+    const seq = ++fcSeq, f = fcForm();
+    $('fc').classList.add('busy');
+    await new Promise((r) => setTimeout(r, 20));
+    let r = null, err = '';
+    try {
+      r = DS.applyToImage(base.image, 'X600', DS.fromForm(f), X1700, P);
+    } catch (e) { err = 'Could not build the filter version: ' + e.message; }
+    if (seq !== fcSeq) return;            // a newer choice replaced this one
+    $('fc').classList.remove('busy');
+    fcError = err; fcInfo = r ? r.info : null;
+    if (r) {
+      const dspFrom = DS.P2_OFF, dspTo = DS.P2_ENDS.X600;
+      let n = 0; for (let i = dspFrom; i < dspTo; i++) if (r.image[i] !== base.image[i]) n++;
+      const sumText = 'LPF ' + f.lpPercent + ' %, HPF ' + f.hpPercent + ' %, gate ' + (f.gate === 'off' ? 'off' : f.gate + ' Hz') + ', range ' + (f.range === 'stock' ? 'stock' : '20-' + f.range);
+      const changes = base.changes.concat([{ offset: dspFrom, patch: 'filter-control', old: 'Denon\'s DSP program package (9 packed sections)', new: 'rebuilt, ' + n.toLocaleString('en-US') + ' of ' + (dspTo - dspFrom).toLocaleString('en-US') + ' bytes differ; ' + sumText,
+        reason: 'Filter Control (optional): the DSP\'s high-pass cutoff curve and resonance fade-in table and five constants in its program are changed, then the sections are packed again (still standard zlib, same total length). Each section is unpacked again and checked.' }]);
+      const sha = X1700.sha256(r.image);
+      patched = { image: r.image, sha256: sha, originalSha256: base.originalSha256, changes, checksumWord: { old: base.checksumWord.old, new: X1700.toHex(r.image.subarray(P.size - 4)) } };
+      showPatched(patched);
+      wfUpdate();
+    } else { patched = null; updateDl(); }
+    fcSummary(); wfRefresh();
+  }
+  patchedDesc = () => (patched && base && patched !== base) ? 'verified. This is the Mac USB fix <strong>plus Filter Control</strong> with your values (untested on a real DN-X600).' : 'verified. This is the Mac USB fix.';
+  if (DS) {
+    fcFill(); fcSet(fcDefaults); $('fcBox').hidden = true; $('fcAckBox').hidden = true;
+    $('fcOn').addEventListener('change', fcChanged);
+    ['fcLp', 'fcHp', 'fcGate', 'fcRange'].forEach((i) => $(i).addEventListener('input', fcChanged));
+    $('fcAck').addEventListener('change', () => { updateDl(); wfRefresh(); });
+    $('fcDefaults').addEventListener('click', () => fcSet(fcDefaults));
+    $('fcStock').addEventListener('click', () => fcSet(fcStockVals));
+  } else { $('fc').hidden = true; }
+
+  ack.addEventListener('change', updateDl);
   dl.addEventListener('click', () => {
-    if (!patched || !ack.checked) return;
+    if (!patched || !ack.checked || !extraOk()) return;
     if (url) URL.revokeObjectURL(url);
     url = URL.createObjectURL(new Blob([patched.image], { type: 'application/octet-stream' }));
     const a = document.createElement('a');
@@ -486,7 +631,8 @@
     let dev = null, running = false, stop = false, fromStep = false;
     let opts = { original: null, patched: null }, choice = null, bad = null, img = null, kind = null;
     const log = (m) => { const t = $('wflog'); t.value += m + '\n'; t.scrollTop = t.scrollHeight; };
-    const refresh = () => { $('wfgo').disabled = running || !img || !$('wfack').checked || (!dev && !$('wfdry').checked); };
+    const refresh = () => { $('wfgo').disabled = running || !img || !$('wfack').checked || (kind === 'patched' && fromStep && !extraOk()) || (!dev && !$('wfdry').checked); };
+    wfRefresh = () => { render(); };
     const sync = () => { kind = choice && opts[choice] ? choice : null; img = kind ? opts[kind] : null; refresh(); };
     function render() {                             // shows what the loaded file gives: original and/or patched, each green when verified
       const box = $('wffile');
@@ -496,7 +642,7 @@
       const row = (k, title, desc, na) => '<label class="wfopt ' + (na ? 'na' : 'ok') + (choice === k ? ' sel' : '') + '"><input type="radio" name="wfsrc" value="' + k + '"' + (choice === k ? ' checked' : '') + (na ? ' disabled' : '') + '> <span><strong>' + title + '</strong> ' + desc + '</span></label>';
       box.innerHTML = '<span class="hint">Pick what to send:</span>' +
         row('original', 'Original firmware' + (opts.original ? ' &#10003;' : ''), opts.original ? 'Denon DN-X600 ' + esc(P.version) + ', verified. Changes nothing: a good first test.' : 'not available (add Denon\'s zip or <code>X600FW.BIN</code> to get it).', !opts.original) +
-        row('patched', 'Patched firmware' + (opts.patched ? ' &#10003;' : ''), opts.patched ? 'verified. This is the Mac USB fix.' : 'not available.', !opts.patched);
+        row('patched', 'Patched firmware' + (opts.patched ? ' &#10003;' : ''), opts.patched ? (fromStep ? patchedDesc() : 'verified. This is the Mac USB fix.') : 'not available.', !opts.patched);
       sync();
     }
     function load(bytes) {                          // identified by hash: "verified" = exactly Denon's original or exactly our patched build
