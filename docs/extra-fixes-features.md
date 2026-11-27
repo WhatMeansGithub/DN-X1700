@@ -5,6 +5,12 @@ Optional extras for the effect section, on top of [Filter Control](filter-contro
 mixer, the update resets your settings, and nobody here accepts responsibility (see the
 [README](../README.md#read-this-first-disclaimer-and-risks)).
 
+## How to get it
+
+Step 3 of the [web tool](https://whatmeansgithub.github.io/DN-X1700/) has a third choice, **USB fix + Filter Control + Extra fixes & features**
+(it needs Filter Control, so it includes it). The page builds it in your browser from Denon's own file, which takes a few seconds, and
+checks the result against a reference build. The command-line program does not offer it yet.
+
 ## What you get
 
 **SEND/RTN with a real Parallel mode.** Denon's SEND/RTN effect (type 13) only does "insert": DRY/WET crossfades between the
@@ -37,7 +43,8 @@ effects that stop at 8 s), and the millisecond buttons accelerate when held.
 - The send level is a small DSP routine appended to the mixer's DSP program: after Denon's fader/send stage it multiplies the
   EFX1/EFX2 send buffers by a smoothed gain (no zipper noise, fast fall when closing). The master reaches the external effect over
   a different path (message 0x52); the routine scales that feed too. It does nothing when the level is 1.0.
-- The DSP package is repacked with zopfli (it must fit the original length; about 1.7 KB is spare).
+- The DSP package is repacked with an optimal-parsing deflate (it must fit the original length; about 1.6 KB is spare). The page's result and the
+  local zopfli build differ in how the sections are compressed, but every DSP section unpacks to identical content (the page and the tests check this).
 - Details of the signal routing that was traced to get here (DSP messages 0x43 and 0x52, the mask bits, why the master needed its
   own treatment) are in the commit history and the generator docstrings (`tools/gen_mixer_ext.py`).
 
