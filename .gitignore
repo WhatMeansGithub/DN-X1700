@@ -31,3 +31,10 @@ tools/gen_filter_res.py
 tools/gen_dsp_filter.py
 tools/gen_res_proof.py
 tools/gen_res_live.py
+
+# Private DSP package patches (contain Denon DSP bytes)
+patches/dsp/
+
+# local SH-2A cross toolchain (built from GNU binutils source)
+.toolchain/
+patches/dsp-cue/

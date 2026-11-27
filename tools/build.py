@@ -35,6 +35,8 @@ ap.add_argument("--model", default="X1700")
 ap.add_argument("--patches", nargs="*")
 ap.add_argument("--date", default=datetime.date.today().isoformat())
 ap.add_argument("--allow-boot", action="store_true")
+ap.add_argument("--no-guard", action="store_true",
+                help="skip the X1700 update-path guard (tools/guard_update_path.py); old experiments only, never for a build that gets flashed")
 ap.add_argument("--extra-dir", action="append", default=[],
                 help="also apply every NNN-*.yaml in this folder after the model patches (local experiments)")
 a = ap.parse_args()
@@ -78,6 +80,17 @@ for f in files:
 old_word = bytes(img[-4:])
 out = CK_FIX(bytes(img))
 assert CK_OK(out) and len(out) == SIZE
+
+# update-path guard (owner's rule #1): the code the stick update depends on must be byte-identical to the original
+if a.model == "X1700" and not a.no_guard:
+    import guard_update_path  # noqa: E402
+    bad = guard_update_path.diff_ranges(orig, out, guard_update_path.load_ranges())
+    if bad:
+        sys.exit(f"UPDATE-PATH GUARD FAILED: {len(bad)} protected byte(s) differ, first at flash {bad[0]:#x}. "
+                 f"Patch the RAM copy at runtime in normal mode instead of editing this code in flash (see tools/guard_update_path.py).")
+    print("update-path guard: OK (the code the stick update depends on is byte-identical to the original)")
+elif a.model != "X1700":
+    print(f"update-path guard: not available for {a.model} (ranges are derived for the X1700 image only)")
 
 # independent verification: the only differences are the listed patch bytes plus the checksum word
 diff = [i for i in range(len(orig)) if orig[i] != out[i]]
