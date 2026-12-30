@@ -47,3 +47,6 @@ Every image flashed to the mixer: date, sha256, result. The owner flashes; nothi
 | V26-M (2026-11-27) | c94c9def9140208db8ed926ba62e9e04ed8200c21553fdd733d8f0635786e593 | L + master Insert/OFF send level 0 (no burst on Insert->Parallel); not flashed |
 | V26-N (2026-11-27) | e3c559bbed9ea8ef33be0e8bcae1a7954acafd4387d19293ef667f012712a55e | M widened to channels (Insert/OFF send level 0 for all SEND/RTN units); not flashed |
 | V26 (final, 2026-11-27) | e3c559bbed9ea8ef33be0e8bcae1a7954acafd4387d19293ef667f012712a55e | = former V26-N; FLASHED by owner: SEND/RTN Parallel on master and channels works, no Insert->Parallel burst. Earlier V23-V26-M images deleted (not working / superseded) |
+
+| V27 (2026-12-09) | bc5a92f589c95bc2add93e78a081da630dbd3862341a57fee90ddc96110a2552 | V26 + EFX CUE gate for Echo/Reverb with the effect OFF (tools/gen_efxgate.py, patches/ext/203, SH only, DSP identical to V26); guard OK, LE sum 0xffffffff; only 0xDF000.. (installer call), 0xE0000.. (new blob) and the checksum word differ from V26; NOT flashed. Fallback V26 e3c559bb... |
+| 2026-12-12 | V27 (Desktop V27) | bc5a92f589c95bc2add93e78a081da630dbd3862341a57fee90ddc96110a2552 | flashed by owner: no cue for Echo/Reverb with the effect OFF (gate had no audible effect; cause not yet found) |

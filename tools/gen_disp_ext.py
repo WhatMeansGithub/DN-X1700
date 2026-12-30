@@ -461,6 +461,7 @@ def check():
     assert len(code2) % 16 == 0 and len(code2) + M.EXT_FLASH <= DX_FLASH and F.delay_slots_are_nops(code2[:syms2["C_ccr1"]], M.EXT_RAM) is None
     img2 = bytearray(img); img2[M.EXT_FLASH:M.EXT_FLASH + len(code2)] = code2
     img2[0xDFC00:0xDFC04] = bytes.fromhex('000B0009')      # the CUE menu blob (gen_cuemenu.py) is called after this one: stub it here
+    img2[0xE0000:0xE0004] = bytes.fromhex('000B0009')      # the EFX CUE gate (gen_efxgate.py) is called after this one: stub it here
     m = mem_of(img2); m.update({0x20000000 + a: img2[a] for a in range(M.EXT_FLASH, M.EXT_FLASH + len(code2))})
     e, before, stop = run(M.EXT_FLASH, m, stubs=M.stubs([]))
     assert stop == RETA and e.pr == RETA and e.r[15] == STK and e.r[8:15] == before[8:15]
