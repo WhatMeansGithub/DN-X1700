@@ -12,9 +12,9 @@ HEAD = r"""
 #include <string.h>
 #include <math.h>
 typedef uint32_t U; typedef int32_t I;
-U iram[0x10000], sdram[0x4000]; unsigned char wrote_i[0x10000], wrote_s[0x4000]; U R[64]; long cyc; int sim_err; U epc; long ninstr; long prof[0x4000];
+U iram[0x10000], sdram[0x4000]; unsigned char wrote_i[0x10000], wrote_s[0x4000]; U R[64], gie = 1; long cyc; int sim_err; U epc; long ninstr; long prof[0x4000];
 static float F(U x){float f;memcpy(&f,&x,4);return f;} static U E(float f){U x;memcpy(&x,&f,4);return x;}
-static U*at(U a,int w){if(a>=0x10000000&&a<0x10040000){a-=0x10000000;if(w)wrote_i[a>>2]=1;return iram+(a>>2);}if(a>=0x81A00000&&a<0x81A10000){a-=0x81A00000;if(w)wrote_s[a>>2]=1;return sdram+(a>>2);}
+long nread; static U*at(U a,int w){if(a>=0x10000000&&a<0x10040000){a-=0x10000000;if(w)wrote_i[a>>2]=1;return iram+(a>>2);}if(a>=0x81A00000&&a<0x81A10000){a-=0x81A00000;if(w)wrote_s[a>>2]=1;else nread++;return sdram+(a>>2);}
  static U d;sim_err=1;return&d;}
 static U L4(U a){if(a&3)sim_err=2;return*at(a,0);} static void S4(U a,U v){if(a&3)sim_err=2;*at(a,1)=v;}
 typedef struct{int r;U v;}P; static P q[16][64]; static int qn[16];
@@ -33,7 +33,7 @@ TAIL = r"""
   int taken=0;
   for(int k=0;k<nop;k++){cyc++;int s=cyc&15;for(int i=0;i<qn[s];i++)R[q[s][i].r]=q[s][i].v;qn[s]=0;if(bt>=0&&--bt==0){bt=-1;nx=tgt;break;}}
   if(epc>=0x81A00000)prof[(epc-0x81A00000)>>2]+=cyc-pc0;
-  if(irq&&bt<0&&(rnd()&0xffff)<irq)for(int k=1;k<16;k++){int s=(cyc+k)&15;for(int i=0;i<qn[s];i++)R[q[s][i].r]=q[s][i].v;qn[s]=0;}
+  if(irq&&(gie&1)&&bt<0&&(rnd()&0xffff)<irq)for(int k=1;k<16;k++){int s=(cyc+k)&15;for(int i=0;i<qn[s];i++)R[q[s][i].r]=q[s][i].v;qn[s]=0;}
   pc=nx;}
  sim_err=6;return -1;}
 """
@@ -83,9 +83,10 @@ def _one(text):
     elif mn == "abssp": c.append(f"W(0,{_reg(o[1])},{_v(o[0])}&0x7fffffff)")
     elif mn == "intsp": c.append(f"W(3,{_reg(o[1])},E((float)(I){_v(o[0])}))")
     elif mn == "sptrunc": c.append(f"W(3,{_reg(o[1])},(U)(I)F({_v(o[0])}))")
+    elif mn == "mvc": c.append(f"W(0,{_reg(o[1])},gie)" if o[0] == "csr" else f"gie={_v(o[0])}")
     elif mn == "ldw": e = _ea(o[0], 4, c); c.append(f"W(4,{_reg(o[1])},L4({e}))")
     elif mn == "lddw":
-        e = _ea(o[0], 8, c); hi, lo = o[1].split(":"); c.append(f"if(({e})&7)sim_err=2;W(4,{_reg(lo)},L4({e}));W(4,{_reg(hi)},L4({e}+4))")
+        e = _ea(o[0], 8, c); hi, lo = o[1].split(":"); c.append(f"if(({e})&7)sim_err=2;W(4,{_reg(lo)},L4({e}));W(4,{_reg(hi)},L4({e}+4));if(({e})>0x80000000u)nread--")
     elif mn == "stw": e = _ea(o[1], 4, c); c.append(f"S4({e},{_v(o[0])})")
     else: raise RuntimeError("unhandled: " + text)
     c = ";".join(c) + ";"
@@ -117,6 +118,7 @@ class Fast:
         s.l.run.argtypes, s.l.run.restype = [U, U, ctypes.c_long, U], ctypes.c_long
         arr = lambda n, c, k: (c * k).in_dll(s.l, n)
         s.iram, s.sdram, s.wi, s.ws, s.R = arr("iram", U, 0x10000), arr("sdram", U, 0x4000), arr("wrote_i", ctypes.c_ubyte, 0x10000), arr("wrote_s", ctypes.c_ubyte, 0x4000), arr("R", U, 64)
+        s.prof, s.reads = arr("prof", ctypes.c_long, 0x4000), ctypes.c_long.in_dll(s.l, "nread")
         s.n = ctypes.c_long.in_dll(s.l, "ninstr")
 
     def mem(s, a): return (s.iram, (a - 0x10000000) >> 2) if a < 0x20000000 else (s.sdram, (a - 0x81A00000) >> 2)
@@ -126,10 +128,14 @@ class Fast:
     def get(s, a, n): m, i = s.mem(a); return m[i:i + n]
 
     def run(s, pc, ret, maxcyc=100000, irq=0.0):
-        ctypes.memset(s.wi, 0, len(s.wi)); ctypes.memset(s.ws, 0, len(s.ws))
+        ctypes.memset(s.wi, 0, len(s.wi)); ctypes.memset(s.ws, 0, len(s.ws)); ctypes.memset(s.prof, 0, ctypes.sizeof(s.prof)); s.reads.value = 0
         c = s.l.run(pc, ret, maxcyc, int(irq * 65536))
         assert c >= 0, f"stopped: error {ctypes.c_int.in_dll(s.l, 'sim_err').value} at {ctypes.c_uint32.in_dll(s.l, 'epc').value:#x}"
         return c
+
+    def lines(s):
+        """32-byte code lines in SDRAM touched by the last run"""
+        return len({i >> 3 for i, n in enumerate(s.prof) if n})
 
     def written(s):
         return [0x10000000 + 4 * i for i, b in enumerate(bytes(s.wi)) if b] + [0x81A00000 + 4 * i for i, b in enumerate(bytes(s.ws)) if b]

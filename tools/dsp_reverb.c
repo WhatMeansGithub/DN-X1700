@@ -1,159 +1,151 @@
-/* New reverb with Freeze for the TI C672x (V31), called instead of the stock reverb core 0x1002BC60 with the same arguments; built by gen_dsp_reverb.py, also compiled on the PC for the tests.
+/* New reverb with Freeze for the TI C672x, called instead of the stock reverb core 0x1002BC60 with the same arguments; built by gen_dsp_reverb.py, also compiled on the PC for the tests.
    8-line feedback delay network: 24 dB/oct high-pass at 150 Hz, one-pole input low-pass, 4 allpasses per channel, 8 lines (4 of them slowly modulated), damping, Hadamard matrix.
-   Long delays go through Denon's own DMA: per block of 8 samples the core writes 6 stereo lanes and gets 16 stereo taps. The tap list is ours (rewritten every block), one tap = 2 * delay + 16 words
-   + 32768 * lane.  Lane 0..3 = lines (0,1) (2,3) (4,5) (6,7), lane 4 / 5 = third / fourth allpass (L, R).
-   Freeze: input muted, no damping, no decay; everything moves over 32 blocks (5 ms). */
+   Long delays go through Denon's own DMA: per block of 8 samples the core writes 6 stereo lanes and gets 16 stereo taps. The tap list is ours, one tap = 2 * delay + 16 words + 32768 * lane.
+   Lane 0..3 = lines (0,1) (2,3) (4,5) (6,7), lane 4 / 5 = third / fourth allpass (L, R).
+   Tap 0, 1 = lines 0, 1;  2, 3 = 4, 5;  4..7 = allpasses;  8, 9 = line 2: the 8 samples before, then the current 8;  10, 11 = line 3;  12, 13 = line 6;  14, 15 = line 7.
+   Freeze: input muted, no damping, no decay; everything moves over 32 blocks (5 ms).
+   The CPU has no data cache, and code in SDRAM is fetched again for every block. So the three sample loops run from internal RAM: here in C for the PC, on the DSP as hand-scheduled
+   assembly from gen_dsp_reverb.py. Both read some values one sample late (the ones used above their new value); that only moves the sound by a few samples. */
 typedef unsigned int u32;
-typedef struct { float hist[4][22]; float hp[2][2][2], ilp[2], lp[8], lfo[4], fz; u32 pos, age, pad; } __attribute__((aligned(8))) St;       /* 114 words, internal RAM */
+typedef struct { u32 start, freeze; float d, lev, g[8]; } Par;                           /* 12 words per unit, written by the SH chip; g includes the 1 / sqrt(8) of the matrix */
+typedef struct { float c[8], b, slope[4]; u32 big; } Rate;                               /* 14 words for both units, by sample rate; c = a1, a2 of both high-pass sections, low-pass, .75, .625, 0; b = b * b */
+typedef struct { float in[2][10], lp[8], fz, f[4], s[4]; u32 age; } __attribute__((aligned(8))) St;       /* 38 words */
 typedef unsigned long long __attribute__((may_alias)) u64;
-typedef struct { float b, a1, a2; } Hp;
+typedef struct { float z[32], x[16], v[32], g[8], d, lev, sc, b; } __attribute__((aligned(8))) Buf;              /* z: short allpasses L1, R1, L2, R2; x: left, right; v: lines 2, 3, 6, 7; b: input gain */
 #ifdef HOST
-#include <stdio.h>
-#include <string.h>
-static St g_st[2]; static float g_ap[2][4][512]; static u32 g_list[32]; static u32 g_par[2][4];
+static St g_st[2]; static float g_ap[2][4][512]; static u32 g_list[32]; static Par g_par[2]; static Rate g_rate;
 #define ST(u) (&g_st[u])
-#define AP(u) (g_ap[u])
+#define AP(u) (g_ap[u][0])
 #define LIST(u) (&g_list[16 * (u)])
-#define PAR(u) (g_par[u])
+#define PAR(u) (&g_par[u])
+#define RATE (&g_rate)
 #else
-#define ST(u) ((St *)IRAM + (u))
-#define AP(u) ((float (*)[512])(APBUF + 0x2000 * (u)))
+#define ST(u) ((St *)(IRAM + IRAM2 * (u)))
+#define AP(u) ((float *)(APBUF + 0x2000 * (u)))
 #define LIST(u) ((volatile u32 *)0x10014480 + 16 * (u))
-#define PAR(u) ((volatile u32 *)PARAM + 4 * (u))
+#define PAR(u) ((Par *)PARAM + (u))
+#define RATE ((const Rate *)RATEP)
 #endif
-/* delays in samples at 44.1 / 48 kHz; doubled at 96 kHz. Lines 2, 3, 6, 7 are modulated +-9 samples around the value (their tap is read 11 samples early) */
-static const int D[8] = {1487, 1777, 2081, 2411, 2777, 3163, 3547, 3943};
-static const int DL[4] = {613, 599, 449, 461};
-static const int DS[4] = {230, 242, 174, 182};                                                           /* L, R of the first, L, R of the second short allpass (even: read as pairs) */
-#include "dsp_reverb_tab.h"                                                                                /* HP[fs][2], DAMP[fs], ILP[fs], LFO[fs][4], GAIN[96 kHz or 48 kHz / 44.1 kHz][decay][8], LEV[decay] */
-#define R(p) const float *restrict p
-#define W(p) float *restrict p
+/* delays in samples at 44.1 / 48 kHz; doubled at 96 kHz. The modulated lines 2, 3, 6, 7 are read 1..7 samples behind a tap that is 4 samples early */
+#define T(lane, d, o) 16 + lane * 32768 + 2 * ((d) + (o))
+#define MT(lane, d) T(lane, d, 4), T(lane, d, -4)
+#define LISTS(m) {T(0, 1487 * m, 0), T(0, 1777 * m, 0), T(2, 2777 * m, 0), T(2, 3163 * m, 0), T(4, 613 * m, 0), T(4, 599 * m, 0), T(5, 449 * m, 0), T(5, 461 * m, 0), \
+    MT(1, 2081 * m), MT(1, 2411 * m), MT(3, 3547 * m), MT(3, 3943 * m)}
+#define RARE(x) __builtin_expect(x, 0)                                                    /* moves the block out of the way */
+#define A8 __attribute__((aligned(8)))
+static const u32 TL[2][16] = {LISTS(1), LISTS(2)};
+#define DS (232u | 240u << 8 | 176u << 16 | 184u << 24)                                    /* L, R of the first, L, R of the second short allpass: multiples of 8, so that a block never wraps */
 
-static inline void hpf(W(x), W(z), W(s), W(t), const Hp *h) {                                               /* L and R together; transposed form 2, b0 = b, b1 = -2b, b2 = b */
-    float s0 = s[0], s1 = s[1], t0 = t[0], t1 = t[1], b = h->b, a1 = h->a1, a2 = h->a2;
-    int n;
-    for (n = 0; n < 8; n++) {
-        float v = b * x[n], y = v + s0, w = b * z[n], q = w + t0;
-        s0 = (s1 - (v + v)) - a1 * y; s1 = v - a2 * y; x[n] = y;
-        t0 = (t1 - (w + w)) - a1 * q; t1 = w - a2 * q; z[n] = q;
+#ifdef HOST
+static void in_loop(const float *in, float (*st)[10], const float *c, const float *tap, float *wr, Buf *b) {
+    int n, k;
+    for (k = 0; k < 2; k++) {
+        float *S = st[k], a0 = S[0], a1 = S[1], c0 = S[2], c1 = S[3], y1 = S[4], l = S[5], p1 = S[6], p2 = S[7], p3 = S[8];
+        for (n = 0; n < 8; n++) {
+            float s, t, v, q, e;
+            s = tap[96 + 2 * n + 17 * k]; t = p3 - c[6] * s; wr[80 + 2 * n + k] = t; b->x[8 * k + n] = s + c[6] * t;
+            s = tap[64 + 2 * n + 17 * k]; t = p2 - c[6] * s; wr[64 + 2 * n + k] = t; p3 = s + c[6] * t;
+            s = b->z[16 + 8 * k + n]; t = p1 - c[5] * s; b->z[16 + 8 * k + n] = t; p2 = s + c[5] * t;
+            s = b->z[8 * k + n]; t = l - c[5] * s; b->z[8 * k + n] = t; p1 = s + c[5] * t;
+            q = y1 + c0; e = q - l; l = l + c[4] * e; c0 = (c1 - (y1 + y1)) - c[2] * q; c1 = y1 - c[3] * q;
+            v = b->b * in[2 * n + k]; y1 = v + a0; a0 = (a1 - (v + v)) - c[0] * y1; a1 = v - c[1] * y1;
+        }
+        S[0] = a0; S[1] = a1; S[2] = c0; S[3] = c1; S[4] = y1; S[5] = l; S[6] = p1; S[7] = p2; S[8] = p3;
     }
-    s[0] = s0; s[1] = s1; t[0] = t0; t[1] = t1;
 }
 
-void rev(void *a4, const float *restrict in, float *restrict out, float *restrict wr, const float *restrict tap) {
-    int u = ((u32)(unsigned long)a4 - 0x10018ED0u) >> 6, i, n, fs, big, on;
-    St *s = ST(u);
-    volatile u32 *par = PAR(u), *list = LIST(u);
-    float x[2][8] __attribute__((aligned(8))), v[8][8] __attribute__((aligned(8)));
-    float fz, ig, igs, d, k, lev;
-    u32 dec;
-    if (par[0]) {                                                                                          /* new start: the SH chip asked for it. par = {start, sample rate index, freeze, decay index} */
-        u32 *w = (u32 *)s;
-        for (i = 0; i < (int)(sizeof(St) / 4); i++) w[i] = 0;
-        s->lfo[1] = .5f; s->lfo[2] = -.5f; s->lfo[3] = .25f;
-        par[0] = 0;
+static void mod_loop(const float *const *r, float *v, const float *h, const float *s) {                    /* Catmull-Rom between the samples 1 newer .. 2 older; stride 2 */
+    int n, i;
+    for (i = 0; i < 4; i++) {
+        float x = h[i];
+        for (n = 0; n < 8; n++) {
+            const float *q = r[i] + 2 * n;
+            float a = q[2], b = q[0], c = q[-2], d = q[-4], m = s[4] * (b - c), t = (c - d) + ((a - b) + (a - b));
+            x += s[i];
+            v[8 * i + n] = b + x * ((c - a) + x * (((t + t) - m) + x * (s[5] * (d - a) + (m + m))));
+        }
     }
-    fs = par[1]; if ((u32)fs > 2) fs = 1;
-    dec = par[3]; if (dec > 9) dec = 4;
-    lev = LEV[dec];
-    big = fs == 2;
-    on = s->age * 8 > (4200 << big);                                                                       /* the delay memory still holds other sound: don't listen to it yet */
-    if (!on) s->age++;
-    {   u32 base = 16 + 6 * 32768 * u;                                                                     /* tap list, lanes 6..11 for unit 2 */
-        for (i = 0; i < 8; i++) list[i] = base + ((i >> 1) << 15) + 2 * ((D[i] << big) - ((i & 2) ? 11 : 0));
-        for (i = 0; i < 4; i++) list[8 + i] = base + ((4 + (i >> 1)) << 15) + 2 * (DL[i] << big);
-        for (i = 12; i < 16; i++) list[i] = base;
+}
+
+static void tank(const float *tap, Buf *b, float *lp, float *wr, float *out) {
+    int n;
+    for (n = 0; n < 8; n++) {
+        float a[8], q[8], c[8], d[8], l = b->lev * b->x[n], r = b->lev * b->x[8 + n], in[8] = {tap[2 * n], tap[2 * n + 17], b->v[n], b->v[8 + n], tap[32 + 2 * n], tap[49 + 2 * n], b->v[16 + n], b->v[24 + n]};
+        int i;
+        for (i = 0; i < 8; i++) a[i] = lp[i] * b->g[i];
+        for (i = 0; i < 8; i++) lp[i] = lp[i] + b->d * (in[i] - lp[i]);
+        out[2 * n] = b->sc * ((a[0] - a[2]) + (a[4] - a[6])); out[2 * n + 1] = b->sc * ((a[1] - a[3]) + (a[5] - a[7]));
+        for (i = 0; i < 8; i += 2) { q[i] = a[i] + a[i + 1]; q[i + 1] = a[i] - a[i + 1]; }
+        for (i = 0; i < 8; i++) if (!(i & 2)) { c[i] = q[i] + q[i + 2]; c[i + 2] = q[i] - q[i + 2]; }
+        for (i = 0; i < 4; i++) { d[i] = c[i] + c[i + 4]; d[i + 4] = c[i] - c[i + 4]; }
+        for (i = 0; i < 8; i++) wr[8 * (i & 6) + 2 * n + (i & 1)] = i & 2 ? d[i] - (i & 1 ? r : l) : d[i] + (i & 1 ? r : l);
+    }
+}
+#else
+void in_loop(const float *in, float (*st)[10], const float *c, const float *tap, float *wr, Buf *b);
+void mod_loop(const float *const *r, float *v, const float *h, const float *s);        /* writes v[-1] too */
+void tank(const float *tap, Buf *b, float *lp, float *wr, float *out);
+#endif
+
+static inline void copy8(float *restrict d, const float *restrict q) {                                       /* 8 samples; pairs are read in one go */
+    int n;
+    for (n = 0; n < 4; n++) ((u64 *)d)[n] = ((const u64 *)q)[n];
+}
+
+void rev(void *a4, const float *in, float *out, float *wr, const float *tap) {
+    int u = ((u32)(unsigned long)a4 - 0x10018ED0u) >> 6, i, n;
+    St *s = ST(u);
+    Par *p = PAR(u);
+    const Rate *c = RATE;
+    float *ap = AP(u);
+    const float *r[4];
+    Buf b;
+    float fz;
+    u32 big = c->big & 1, pos;
+    if (RARE(p->start)) {                                                                                        /* new start: the SH chip asked for it */
+        for (i = 0; i < (int)(sizeof(St) / 4); i++) ((u32 *)s)[i] = 0;
+        for (i = 0; i < 4; i++) { s->f[i] = 4.f; s->s[i] = c->slope[i]; }
+        p->start = 0;
+    }
+    s->age++;
+    i = s->age & 15;                                                                                       /* one entry of the tap list per block: Denon's start messages overwrite the list now and then */
+    LIST(u)[i] = TL[big][i] + 6 * 32768 * u;
+    pos = (s->age << 3) & 511;
+    if (RARE(s->age < (525u << big))) {                                                                          /* the delay memory still holds something else: fill it with silence first */
+        for (n = 0; n < 16; n++) out[n] = 0;
+        for (n = 0; n < 96; n++) wr[n] = 0;
+        for (n = 0; n < 8; n++) ap[pos + n] = ap[pos + 512 + n] = ap[pos + 1024 + n] = ap[pos + 1536 + n] = 0;
+        return;
     }
     fz = s->fz;                                                                                            /* 0 = normal, 1 = frozen */
-    ig = 1.f - fz;
-    if (par[2]) { fz += 1.f / 32; if (fz > 1.f) fz = 1.f; } else { fz -= 1.f / 32; if (fz < 0.f) fz = 0.f; }
+    fz += p->freeze ? .03125f : -.03125f;
+    if (fz < 0.f) fz = 0.f;
+    if (RARE(fz > 1.f)) fz = 1.f;
     s->fz = fz;
-    igs = (1.f - fz - ig) * .125f;
-    d = DAMP[fs]; d += fz * (1.f - d);
-
-    for (n = 0; n < 8; n++) { x[0][n] = in[2 * n] + 1e-18f; x[1][n] = in[2 * n + 1] + 1e-18f; }
-    hpf(x[0], x[1], s->hp[0][0], s->hp[1][0], &HP[fs][0]);
-    hpf(x[0], x[1], s->hp[0][1], s->hp[1][1], &HP[fs][1]);
-    {   float *restrict y = x[0], *restrict w = x[1], l = s->ilp[0], r = s->ilp[1], g = ig, k1;
-        k = ILP[fs]; k1 = 1.f - k;
-        for (n = 0; n < 8; n++) { l = k1 * l + k * y[n]; r = k1 * r + k * w[n]; y[n] = l * g; w[n] = r * g; g += igs; }
-        s->ilp[0] = l; s->ilp[1] = r;
+    b.b = c->b * (1.f - fz); b.lev = p->lev; b.sc = 1.0748023f;
+    b.d = p->d;
+    copy8(b.g, p->g);
+    if (RARE(fz != 0.f)) {
+        b.d += fz * (1.f - b.d);
+        for (i = 0; i < 8; i++) b.g[i] += fz * (.35355339f - b.g[i]);
     }
-    {   u32 pos = s->pos;                                                                                  /* short allpasses: own rings in SDRAM */
-        float (*ap)[512] = AP(u);
-        for (i = 0; i < 4; i++) {
-            float *restrict y = x[i & 1], z[8] __attribute__((aligned(8)));
-            float *restrict q = ap[i];
-            u32 r = pos - (DS[i] << big);
-            for (n = 0; n < 8; n += 2) { const float *e = q + ((r + n) & 511); z[n] = e[0]; z[n + 1] = e[1]; }
-            if (!on) { for (n = 0; n < 8; n++) z[n] = 0; }
-            for (n = 0; n < 8; n++) { float t = y[n] - .75f * z[n]; y[n] = z[n] + .75f * t; z[n] = t; }
-            for (n = 0; n < 8; n++) q[pos + n] = z[n];
+    for (i = 0; i < 4; i++) copy8(b.z + 8 * i, ap + 512 * i + ((pos - ((DS >> (8 * i) & 255) << big)) & 511));
+    {   float h[4] A8, st[6] A8;                                                                       /* half the delay, one step early; half the steps; constants */
+        st[4] = 6.f; st[5] = 4.f;
+        for (i = 0; i < 4; i++) {                                                                          /* triangle between 1 and 7 samples */
+            float x = s->f[i], y = s->s[i], e = x + 8.f * y;
+            if (RARE(e > 6.9f || e < 1.1f)) { y = -y; s->s[i] = y; e = x + 8.f * y; }
+            n = (int)(x < e ? x : e);
+            s->f[i] = e;
+            st[i] = .5f * y; h[i] = .5f * (x - (float)n) - .5f * y;
+            r[i] = tap + (8 + 2 * i) * 16 + 16 - 2 * n + (i & 1);
         }
-        s->pos = (pos + 8) & 511;
+        mod_loop(r, b.v, h, st);
     }
-    k = on ? 1.f : 0.f;
-    for (i = 0; i < 2; i++) {                                                                              /* long allpasses: DMA */
-        float *restrict y = x[0], *restrict w = x[1];
-        R(z) = tap + (8 + 2 * i) * 16; R(zr) = tap + (9 + 2 * i) * 16 + 1;
-        W(q) = wr + (4 + i) * 16;
-        for (n = 0; n < 8; n++) {
-            float a = k * z[2 * n], t = y[n] - .625f * a, b = k * zr[2 * n], c = w[n] - .625f * b;
-            y[n] = a + .625f * t; q[2 * n] = t; w[n] = b + .625f * c; q[2 * n + 1] = c;
-        }
-    }
-    for (i = 0; i < 4; i++) {                                                                              /* the modulated lines 2, 3, 6, 7 */
-        int e, t = i + 2 + (i & 2);
-        R(z) = tap + t * 16 + (t & 1);
-        float b[30] __attribute__((aligned(8)));
-        float p = s->lfo[i], f, f1, w0, w1, w2, w3, s0, s1, s2, s3, *restrict o = v[t], *restrict h = s->hist[i];
-        u64 *restrict hd = (u64 *)h, *restrict bd = (u64 *)b;
-        for (n = 0; n < 4; n++) bd[n] = hd[n];                                                             /* 22 old samples + 8 new ones in a row; the history moves on by 8 */
-        for (n = 0; n < 7; n++) { u64 q = hd[4 + n]; bd[4 + n] = q; hd[n] = q; }
-        for (n = 0; n < 8; n++) { float q = k * z[2 * n]; b[22 + n] = q; h[14 + n] = q; }
-        f = 11.f + 36.f * p * (1.f - __builtin_fabsf(p));                                                  /* extra delay now ... */
-        p += LFO[fs][i]; if (p >= 1.f) p -= 2.f;
-        s->lfo[i] = p;
-        f1 = 11.f + 36.f * p * (1.f - __builtin_fabsf(p));                                                 /* ... and at the end of this block */
-        e = (int)f; f -= e; f1 -= e;
-#define WT(f, a, b, c, d) { float t2 = f * f, t3 = t2 * f; a = -.5f * t3 + t2 - .5f * f; b = 1.5f * t3 - 2.5f * t2 + 1.f; c = -1.5f * t3 + 2.f * t2 + .5f * f; d = .5f * t3 - .5f * t2; }
-        WT(f, w0, w1, w2, w3)
-        WT(f1, s0, s1, s2, s3)
-        s0 = (s0 - w0) * .125f; s1 = (s1 - w1) * .125f; s2 = (s2 - w2) * .125f; s3 = (s3 - w3) * .125f;
-        {   R(r) = b + 22 - e;
-            for (n = 0; n < 8; n++) {
-                o[n] = (w0 * r[n + 1] + w1 * r[n]) + (w2 * r[n - 1] + w3 * r[n - 2]);
-                w0 += s0; w1 += s1; w2 += s2; w3 += s3;
-            }
-        }
-    }
-    {   float *restrict v0 = v[0], *restrict v1 = v[1], *restrict v4 = v[4], *restrict v5 = v[5];          /* the plain lines */
-        R(z) = tap; R(y) = tap + 64;
-        for (n = 0; n < 8; n++) { v0[n] = k * z[2 * n]; v1[n] = k * z[2 * n + 17]; v4[n] = k * y[2 * n]; v5[n] = k * y[2 * n + 17]; }
-    }
-    for (i = 0; i < 8; i += 4) {                                                                           /* damping and decay */
-        float *restrict v0 = v[i], *restrict v1 = v[i + 1], *restrict v2 = v[i + 2], *restrict v3 = v[i + 3], *restrict lp = s->lp + i;
-        const float *restrict G = GAIN[fs == 0][dec] + i;
-        float l0 = lp[0], l1 = lp[1], l2 = lp[2], l3 = lp[3], g0 = G[0] + fz * (1.f - G[0]), g1 = G[1] + fz * (1.f - G[1]), g2 = G[2] + fz * (1.f - G[2]), g3 = G[3] + fz * (1.f - G[3]), a = 1.f - d;
-        for (n = 0; n < 8; n++) {
-            l0 = a * l0 + d * v0[n]; l1 = a * l1 + d * v1[n]; l2 = a * l2 + d * v2[n]; l3 = a * l3 + d * v3[n];
-            v0[n] = l0 * g0; v1[n] = l1 * g1; v2[n] = l2 * g2; v3[n] = l3 * g3;
-        }
-        lp[0] = l0; lp[1] = l1; lp[2] = l2; lp[3] = l3;
-    }
-    for (n = 0; n < 8; n++) {                                                                              /* output, Hadamard matrix, lines + input back to the DMA */
-        float a0 = v[0][n], a1 = v[1][n], a2 = v[2][n], a3 = v[3][n], a4 = v[4][n], a5 = v[5][n], a6 = v[6][n], a7 = v[7][n];
-        float b0, b1, b2, b3, b4, b5, b6, b7, l = lev * x[0][n], r = lev * x[1][n];
-        const float H = .35355339f;
-        out[2 * n] = .38f * ((a0 - a2) + (a4 - a6)); out[2 * n + 1] = .38f * ((a1 - a3) + (a5 - a7));
-        b0 = a0 + a1; b1 = a0 - a1; b2 = a2 + a3; b3 = a2 - a3; b4 = a4 + a5; b5 = a4 - a5; b6 = a6 + a7; b7 = a6 - a7;
-        a0 = b0 + b2; a2 = b0 - b2; a1 = b1 + b3; a3 = b1 - b3; a4 = b4 + b6; a6 = b4 - b6; a5 = b5 + b7; a7 = b5 - b7;
-        wr[2 * n +  0] = H * (a0 + a4) + l; wr[2 * n +  1] = H * (a1 + a5) + r;
-        wr[2 * n + 16] = H * (a2 + a6) - l; wr[2 * n + 17] = H * (a3 + a7) - r;
-        wr[2 * n + 32] = H * (a0 - a4) + l; wr[2 * n + 33] = H * (a1 - a5) + r;
-        wr[2 * n + 48] = H * (a2 - a6) - l; wr[2 * n + 49] = H * (a3 - a7) - r;
-    }
+    in_loop(in, s->in, c->c, tap, wr, &b);
+    for (i = 0; i < 4; i++) copy8(ap + 512 * i + pos, b.z + 8 * i);
+    tank(tap, &b, s->lp, wr, out);
     {   float t = out[14] * out[14] + out[15] * out[15];                                                   /* NaN, infinity or a run-away level: start again from silence */
-        if (!(t < 1e6f)) { for (n = 0; n < 16; n++) out[n] = 0; par[0] = 1; }
+        if (RARE(!(t < 1e6f))) { for (n = 0; n < 16; n++) out[n] = 0; p->start = 1; }
     }
 }

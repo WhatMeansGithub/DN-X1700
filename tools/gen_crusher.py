@@ -11,8 +11,8 @@ WHAT IT DOES
   to 1.5 kHz + fewer bits). Amount = PARAMETER knob while the Parameter button is ON (left clean, right maximum); button OFF: the knob is the filter, the amount stays.
   Same pick-up rules as the Echo feedback: the amount changes only after the knob moved by 4 steps, and afterwards the filter stays open until the knob passes its centre.
   Amount per unit, remembered until power off, start value 50 %.
-  Display (V31): the time line shows the type ("HIGHS", "BITS", "LO-FI") where the beat was and the number of bits ("6 BIT") where the milliseconds were. The full main-screen redraw is
-  asked for when the knob changes the shown number. The BEAT buttons change the type in ms mode too and never reach the end of the beat list.
+  Display (V31): the time line shows the type ("HIGHS", "BITS", "LO-FI") where the beat was and the number of bits ("6 BIT") where the milliseconds were. V32: when the knob
+  changes the number, only the knob picture is asked for again and the number is drawn with it (gen_reverb.py, rv_lbl); V31's full redraw made the whole screen flash. The BEAT buttons change the type in ms mode too and never reach the end of the beat list.
   The menu text "3.Trans" becomes "3.Crusher" (same length field, RAM copy only).
 Install: blob at flash 0xE2000 -> RAM, called from the mixer-ext installer after the Echo feedback (normal mode only). Its filter wrapper sits in front of ef_flt.
 
@@ -34,6 +34,7 @@ CR_RAM = F.RES_RAM + (CR_FLASH - F.BLOB_FLASH)
 TYPE, FLAG, BEAT = M.TYPE, M.FLAG, 0x0C51AE54
 COPY_SLOT, MSG_COPY = 0x0C0055D8, M.MSG_COPY
 EF_FLT = B.SYM("ef_flt")
+PIC = 0x0C4CB094                                 # number of the PARAMETER knob picture on the screen, per unit + 16 [C: 0x0C015F68 compares and redraws only the picture]
 FS_IDX = 0x0C021C3A                              # 0 = 44.1, 1 = 48, 2 = 96 kHz
 DSP = 0x10019190                                 # + 32 * unit: +4 rate, +16 step
 HI, LO, MOVE, START = 131, 124, 4, 128
@@ -271,6 +272,7 @@ x_val:  sts.l   pr,@-r15
         mov.l   Q_strs,r4
         add     r0,r4
         add     #11,r5                  ! right edge where "ms" ended
+        mov.l   Q_vcol,r7               ! one colour in beat and time mode (gen_reverb.py draws it alone, too)
         bra     x_go
         nop
 
@@ -315,6 +317,7 @@ Q_buf:  .long   {VAL_BUF:#x}
 Q_str:  .long   {BEAT_STR:#x}
 Q_names: .long  {CR_RAM:#x} + names - cr_start
 Q_strs: .long   {CR_RAM:#x} + strs - cr_start
+Q_vcol: .long   0xE505
 Q_shown: .long  {CR_RAM:#x} + shown - cr_start
 Q_txt:  .long   {TXT:#x}
 Q_acc:  .long   {ACC:#x}
@@ -486,7 +489,7 @@ f_w:    bsr     cr_par
         add     #16,r2
         bsr     cr_wr
         nop
-        bsr     cr_lab                  ! new number of bits: redraw the main screen
+        bsr     cr_lab                  ! new number of bits: have the knob picture redrawn, the reverb part's wrapper draws the number with it
         nop
         mov.l   K_shown,r1
         add     r4,r1
@@ -498,13 +501,13 @@ f_w:    bsr     cr_par
         mov.l   K_main,r1
         cmp/eq  r0,r1
         bf      f_nd
-        mov.l   r4,@-r15
-        mov     #3,r4
-        mov     #0x10,r5
-        mov.l   K_setf,r1
-        jsr     @r1
-        nop
-        mov.l   @r15+,r4
+        mov     r4,r0
+        shll2   r0
+        shll2   r0
+        mov.l   K_pic,r1
+        add     r0,r1
+        mov     #-1,r2
+        mov.b   r2,@r1             ! no such picture number: the display task sees a difference and draws the current one
 f_nd:   mov.l   @r15+,r9
         mov.l   @r15+,r8
         lds.l   @r15+,pr
@@ -549,7 +552,7 @@ K_256:  .long   256
 K_shown: .long  {CR_RAM:#x} + shown - cr_start
 K_scr:  .long   {M.SCREEN:#x}
 K_main: .long   0x201
-K_setf: .long   {M.SET_FLG:#x}
+K_pic:  .long   {PIC:#x}
 ref:    .long   -1, -1
 hold:   .byte   0, 0, 0, 0
 amt:    .byte   {START}, {START}, 0, 0
@@ -621,8 +624,10 @@ class Rig:
 
     def knob(s, u, k):
         """-> (what the filter gets, {DSP address: value})"""
+        for v in (0, 1): E.put(s.mem, PIC + 16 * v, b"\0\7")
         s.log.clear(); s.go(s.w(F.FILTER_SLOTS[1]), r4=u, r5=k)
-        s.redraw = [x for x in s.log if x[0] == "flag"]; s.log = [x for x in s.log if x[0] != "flag"]
+        got = [bytes(s.mem[PIC + 16 * v + j] for j in (0, 1)) for v in (0, 1)]; s.redraw = got[u] == b"\xff\x07"
+        assert got[1 - u] == b"\0\7" and got[u] in (b"\0\7", b"\xff\x07") and not any(x[0] == "flag" for x in s.log)      # never the full redraw
         assert s.log[-1][:2] == ("filter", u) and all(x[0] == "uhpi" and x[3] == 15 and len(x[2]) == 1 for x in s.log[:-1])
         return s.log[-1][2], {x[1]: fl(x[2][0]) for x in s.log[:-1]}
 
@@ -693,7 +698,7 @@ def check():
             text(VAL_BUF, 92); n, last = 0, r.mem[SYM("shown") + u]
             for k in range(256):
                 r.knob(u, k); new = round(bits(1, k // 2))
-                assert r.redraw == ([("flag", 3, 0x10, *r.redraw[0][3:])] if scr == 0x201 and new != last else []), (k, new, last, r.redraw)
+                assert r.redraw == (scr == 0x201 and new != last), (k, new, last, r.redraw)
                 if r.redraw: n += 1; text(VAL_BUF, 92); last = new
             assert n == (15 if scr == 0x201 else 0), n
         # BEAT buttons: next type in both modes, always from the middle of the list; recompute and other effects untouched
