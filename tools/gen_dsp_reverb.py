@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""New reverb with Freeze, DSP part (V32, 2026-12-31).
+"""New reverb with Freeze, DSP part (V32, placement fixed in V33, 2026-12-31).
 The C672x has no data cache, and its 32 KB program cache is shared by everything the DSP runs. V31 ran 11.7 KB of loops from SDRAM and starved the rest (crackling, late messages) [H: fits all symptoms, not
 measured on the unit]. Now:
   1. tools/dsp_reverb.c (own code). The two big sample loops go into the DSP package, into internal RAM: over Denon's reverb core (0x1002BC60..0x1002C03F) and Denon's Pitch core (0x1002C040..0x1002C3FF),
@@ -109,13 +109,16 @@ y:      lddw    .D2T2   *b4++,b7:b6
 
 
 def build():
+    # The assembler fixes local branches itself and counts them from a 32-byte boundary, so a piece that starts between two boundaries is assembled with the bytes before it, which are cut off again
+    pad = lambda at: f"        .space {at & 31}\n" if at & 31 else ""
+
     def asm(name, text, at):
-        (TMP / f"{name}.s").write_text(text)
+        (TMP / f"{name}.s").write_text("        .text\n" + pad(at) + text)
         run(BIN + "as", "-march=c67x+", "-mlittle-endian", "-o", TMP / f"{name}.o", TMP / f"{name}.s")
-        run(BIN + "ld", "-Ttext", f"{at:#x}", "-o", TMP / f"{name}.elf", TMP / f"{name}.o")
+        run(BIN + "ld", "-Ttext", f"{at & ~31:#x}", "-o", TMP / f"{name}.elf", TMP / f"{name}.o")
         run(BIN + "objcopy", "-O", "binary", "-j", ".text", TMP / f"{name}.elf", TMP / f"{name}.bin")
         (TMP / f"{name}.lst").write_text(run(BIN + "objdump", "-d", "-z", TMP / f"{name}.elf"))
-        return (TMP / f"{name}.bin").read_bytes()
+        return (TMP / f"{name}.bin").read_bytes()[at & 31:]
     cflags = ["-march=c67x+", "-mlong-calls", "-ffast-math", "-fno-finite-math-only", "-ffreestanding", "-msdata=none", "-fno-tree-loop-distribute-patterns", "-mlittle-endian",
               *os.environ.get("RV_OPT", "-O2").split()]
     loops = "".join(rv_loops.emit(n) for n in rv_loops.PLAN).replace(".hot.mod_loop,", ".text.mod_loop,")
@@ -128,18 +131,25 @@ def build():
         run(GCC + "/xgcc", "-B" + GCC + "/", *cflags, f"-DIRAM={st:#x}", f"-DIRAM2={st2 - st:#x}", f"-DRATEP={rate:#x}", f"-DAPBUF={APBUF:#x}", f"-DPARAM={PARAM:#x}", "-S", "-o", TMP / "r.s", SRC)
         (TMP / "r.s").write_text(re.sub(r"\.align\s+(5|32)\b", ".align 3", (TMP / "r.s").read_text()))
         run(BIN + "as", "-march=c67x+", "-mlittle-endian", "-o", TMP / "r.o", TMP / "r.s")
-        (TMP / "l.s").write_text(loops)
+        lo = loops
+        for n, h in (("tank", h1), ("in_loop", h2)):
+            head = f"        .align  3\n        .global {n}\n"; assert lo.count(head) == 1
+            lo = lo.replace(head, pad(h) + f"        .global {n}\n")
+        (TMP / "l.s").write_text(lo)
         run(BIN + "as", "-march=c67x+", "-mlittle-endian", "-o", TMP / "l.o", TMP / "l.s")
-        (TMP / "ld.x").write_text(f"SECTIONS {{ . = {h1:#x}; .tank : SUBALIGN(8) {{ *(.hot.tank) }} . = {h2:#x}; .inl : SUBALIGN(8) {{ *(.hot.in_loop) }} . = {ENTRY:#x}; .text : {{ *(.text .text.*) . = ALIGN(32); "
+        (TMP / "ld.x").write_text(f"SECTIONS {{ .tank {h1 & ~31:#x} : SUBALIGN(32) {{ *(.hot.tank) }} .inl {h2 & ~31:#x} : SUBALIGN(32) {{ *(.hot.in_loop) }} .text {ENTRY:#x} : {{ *(.text .text.*) . = ALIGN(32); "
                                   "*(.rodata .rodata.* .const .const.*) . = ALIGN(32); } /DISCARD/ : { *(.c6xabi.*) *(.comment) *(.note.*) *(.data) *(.bss) } }")
         run(BIN + "ld", "-T", TMP / "ld.x", "-e", "rev", "-o", TMP / "r.elf", TMP / "r.o", TMP / "l.o")
         sec = {}
         for n in ("tank", "inl", "text"):
-            run(BIN + "objcopy", "-O", "binary", "-j", "." + n, TMP / "r.elf", TMP / "r.bin"); sec[n] = (TMP / "r.bin").read_bytes()
+            run(BIN + "objcopy", "-O", "binary", "-j", "." + n, TMP / "r.elf", TMP / "r.bin"); sec[n] = (TMP / "r.bin").read_bytes()[{"tank": h1 & 31, "inl": h2 & 31}.get(n, 0):]
         n1, n2 = len(sec["tank"]) + 7 & ~7, len(sec["inl"]) + 7 & ~7
     print("internal RAM:", len(sec["tank"]), "+", len(sec["inl"]), "bytes of loops; SDRAM", len(sec["text"]))
     assert rate + 56 + 32 <= PITCH and st2 + ST_SIZE <= CORE_END, (hex(rate + 56), hex(st2 + ST_SIZE))
-    entry = [int(x.split()[0], 16) for x in run(BIN + "nm", TMP / "r.elf").splitlines() if x.endswith(" rev")][0]
+    sym = {x.split()[2]: int(x.split()[0], 16) for x in run(BIN + "nm", TMP / "r.elf").splitlines()}
+    # V32 froze the mixer because the linker moved both loops up to a 32-byte boundary while the image had them at h1 / h2
+    assert (sym["tank"], sym["in_loop"]) == (h1, h2), {k: hex(v) for k, v in sym.items()}
+    entry = sym["rev"]
     (TMP / "r.lst").write_text(run(BIN + "objdump", "-d", "-z", TMP / "r.elf"))
     img = sec["text"]; img += b"\0" * (-len(img) % 128)
     hot = sec["tank"].ljust(n1, b"\0"), sec["inl"].ljust(n2, b"\0")
@@ -149,11 +159,15 @@ def build():
     byp = asm("y", BYPASS.replace("GAP", str(PITCH - yat - 32)), yat)[:PITCH - yat + 12]
     core = tr + hot[0] + bytes(ST_SIZE + 56) + byp; assert len(core) == PITCH - CORE + 12; core += bytes(4) + hot[1]; core = core.ljust(CORE_END - CORE, b"\0")
     assert len(core) == CORE_END - CORE
+    # the tests run these listings, made from the finished bytes: V32 passed them because they were made from the linker's files, which had the loops at other addresses than the image
+    for name, data, at in (("core", core, CORE), ("img", img, ENTRY)):
+        (TMP / f"{name}.bin").write_bytes(data)
+        (TMP / f"{name}.lst").write_text(run(BIN + "objdump", "-D", "-z", "-b", "binary", "-m", "tic6x", "-EL", f"--adjust-vma={at:#x}", TMP / f"{name}.bin"))
     return img, magic, core, (st, st2), rate, entry
 
 
 IMG, MAGIC, TR, ST, RATEP, START = build()
-assert ENTRY + len(IMG) <= APBUF and PARAM + 96 <= 0x100190F0
+assert ENTRY + len(IMG) <= APBUF and PARAM + 2 * 56 <= 0x100190F0
 bits = lambda f: struct.unpack("<I", struct.pack("<f", f))[0]
 flt = lambda i: struct.unpack("<f", struct.pack("<I", i & 0xFFFFFFFF))[0]
 
@@ -171,7 +185,7 @@ class Host:
         s.i, s.o, s.w, s.t = ((ctypes.c_float * n)() for n in (16, 16, 96, 256))
 
     def par(s, u, k, w):
-        for i, v in enumerate(w): s.p[12 * u + k + i] = v
+        for i, v in enumerate(w): s.p[14 * u + k + i] = v
 
     def block(s, u, x, tap):
         s.i[:], s.t[:] = x, tap
@@ -183,12 +197,12 @@ class Dsp:
     IN, OUT, WR, TAP, SP = 0x10010000, 0x10011000, 0x10012000, 0x10013000, 0x10038000
 
     def __init__(s, magic=MAGIC, irq=0.0):
-        s.m, s.irq = Fast([TMP / "r.lst", TMP / "t.lst", TMP / "y.lst"]), irq
+        s.m, s.irq = Fast([TMP / "core.lst", TMP / "img.lst"]), irq
         s.m.put(ENTRY, struct.unpack(f"<{len(IMG) // 4}I", IMG))
         for a, n in ((ST[0], ST_SIZE // 4), (ST[1], ST_SIZE // 4), (APBUF, 0x1000)): s.m.put(a, [0x7FC00000 + k for k in range(n)])          # old contents: garbage (NaN)
         s.m.put(BASE, [magic])
 
-    def par(s, u, k, w): s.m.put(PARAM + 48 * u + 4 * k, w)
+    def par(s, u, k, w): s.m.put(PARAM + 56 * u + 4 * k, w)
 
     def block(s, u, x, tap):
         m, f = s.m, lambda v: struct.unpack(f"<{len(v)}I", struct.pack(f"<{len(v)}f", *v))
@@ -200,7 +214,7 @@ class Dsp:
         assert all(m.R[k] == keep[k] for b in (0, 32) for k in range(b + 10, b + 16)), "saved registers"
         w = m.written(); lo = min([a for a in w if s.SP - 0x2000 < a <= s.SP], default=s.SP); s.stack = s.SP - lo
         ok = lambda a: (s.OUT <= a < s.OUT + 64 or s.WR <= a < s.WR + 384 or lo <= a <= s.SP or ST[u] <= a < ST[u] + ST_SIZE
-                        or APBUF + 0x2000 * u <= a < APBUF + 0x2000 * (u + 1) or LIST + 64 * u <= a < LIST + 64 * u + 64 or a == PARAM + 48 * u)
+                        or APBUF + 0x2000 * u <= a < APBUF + 0x2000 * (u + 1) or LIST + 64 * u <= a < LIST + 64 * u + 64 or a == PARAM + 56 * u)
         assert all(map(ok, w)), "store outside the reverb's memory"
         g = lambda a, n: list(struct.unpack(f"<{n}f", struct.pack(f"<{n}I", *m.get(a, n))))
         return g(s.OUT, 16), g(s.WR, 96)

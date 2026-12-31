@@ -7,7 +7,7 @@
    The CPU has no data cache, and code in SDRAM is fetched again for every block. So the three sample loops run from internal RAM: here in C for the PC, on the DSP as hand-scheduled
    assembly from gen_dsp_reverb.py. Both read some values one sample late (the ones used above their new value); that only moves the sound by a few samples. */
 typedef unsigned int u32;
-typedef struct { u32 start, freeze; float d, lev, g[8]; } Par;                           /* 12 words per unit, written by the SH chip; g includes the 1 / sqrt(8) of the matrix */
+typedef struct { u32 start, freeze; float d, lev, g[8]; u32 gap[2]; } Par;               /* 14 words per unit, as Denon's Pitch state (its messages write one unit's part only), written by the SH chip; g includes the 1 / sqrt(8) of the matrix */
 typedef struct { float c[8], b, slope[4]; u32 big; } Rate;                               /* 14 words for both units, by sample rate; c = a1, a2 of both high-pass sections, low-pass, .75, .625, 0; b = b * b */
 typedef struct { float in[2][10], lp[8], fz, f[4], s[4]; u32 age; } __attribute__((aligned(8))) St;       /* 38 words */
 typedef unsigned long long __attribute__((may_alias)) u64;

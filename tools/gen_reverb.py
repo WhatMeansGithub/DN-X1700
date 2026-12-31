@@ -10,7 +10,7 @@ FACTS [C = read in the code]
 
 WHAT IT DOES (V32)
   Start (Reverb chosen): uploads the set-up part of the DSP code from flash (once per power-on, again if its number is missing in the DSP's memory), then writes the parameters and the start word.
-  Later stock messages (tap delays, comb gains) are turned into unknown ones: the new code has its own. So are all messages for Pitch: its core now holds our loops and its state our parameters.
+  Later stock messages (tap delays, comb gains) are turned into unknown ones: the new code has its own. Pitch's messages pass: they switch the DSP away from the effect before, and write only their own unit's parameters, which are ours but all sent again when Reverb starts (V32 blocked them).
   Freeze = Parameter button while the effect is ON; the knob stays the filter and keeps its OFF type. Switching the effect ON or OFF, or choosing / leaving Reverb, ends Freeze: nothing sounds forever.
   BEAT buttons = decay time in 10 steps, 0.5 .. 20 s, start value 2.4 s; the time line shows "DECAY  2.4 S" or "DECAY FREEZE".
   Under the PARAMETER knob, all effects except SEND/RTN: Echo, crusher, Reverb show FILTER, or with the button on, in another colour, FEEDBACK / BITS / FREEZE; the others FILTER 1 / FILTER 2 (the filters
@@ -34,7 +34,7 @@ RV_RAM = F.RES_RAM + (RV_FLASH - F.BLOB_FLASH)
 _h = json.loads((ROOT / "patches/ext/dsp_reverb.json").read_text())
 IMG, MAGIC, BASE, ENTRY, PARAM, DECAY = bytes.fromhex(_h["code"]), _h["magic"], _h["base"], _h["entry"], _h["param"], _h["decay"]
 RATE_AT, RATES, DECAYS = _h["rate_at"], [bytes.fromhex(v) for v in _h["rates"]], [[bytes.fromhex(v) for v in r] for r in _h["decays"]]
-PAR_N, RATE_N, DEC_N = 48, 56, 40                      # bytes: parameters per unit {start, freeze, decay block}, shared block per sample rate, decay block
+PAR_N, RATE_N, DEC_N = 56, 56, 40                      # bytes: parameters per unit {start, freeze, decay block}, shared block per sample rate, decay block
 ON_SLOT, SET_ON, ON0 = 0x0C03CED0, 0x0C024114, 0x0C51AEE0      # EFFECT ON byte: only this function writes it, only the button handler calls it (through this literal)
 BG, BLIT, VAL_X, VAL_Y, VAL_W, VAL_H = 0x191F88, 0x0C02800A, 103, 99, 48, 16      # main-screen background (320 x 240, 16 bit, bottom row first); where the crusher's number stands
 TYPE, FLAG, FTYPE = M.TYPE, M.FLAG, 0x0C51ACB2
@@ -100,10 +100,11 @@ rv_put:                                 ! parameter word r2 (0 start, 1 freeze) 
 rv_adr:                                 ! r0 = DSP address of the parameters of unit r4; uses r1
         mov     r4,r1
         shll2   r1
-        shll2   r1                      ! * 16
+        shll    r1                      ! * 8
         mov     r1,r0
-        add     r1,r0
-        add     r1,r0                   ! * 48
+        shll2   r0
+        shll    r0                      ! * 64
+        sub     r1,r0                   ! * 56
         mov.l   K_param,r1
         add     r1,r0
         rts
@@ -294,13 +295,7 @@ rv_copy:                                ! message copier: r4 = data after the he
         mov     r4,r1
         add     #-4,r1
         mov.b   @(1,r1),r0
-        cmp/eq  #7,r0
-        bf      y_1
-        mov     #0xFF,r0                ! Pitch: its DSP code and state are ours now
-        mov.b   r0,@(1,r1)
-        bra     y_go
-        nop
-y_1:    cmp/eq  #1,r0
+        cmp/eq  #1,r0
         bf      y_go
         mov.b   @r1,r2
         extu.b  r2,r2
@@ -922,7 +917,7 @@ def check(part):
             r.fs = 2; h, l = r.msg(u, 1, 1); assert len(l) == 4 and l[-1] == ("uhpi", P(u), [1]) and rate(r) == le(RATES[2]) and r.par(u) == [1, 0] + le(DECAYS[2][4])       # second start: no upload
             r.dsp[BASE] = 5; h, l = r.msg(u, 1, 1); assert len(l) == 4 + 2 + len(IMG) // CHUNK and r.dsp[BASE] == MAGIC   # DSP memory lost: upload again
             for core in (0, 2, 3, 5, 11): assert r.msg(u, core, 1) == ([u, core, 1, 0], [])
-            for v in (0, 1): assert r.msg(u, 7, v) == ([u, 255, v, 0], [])                                    # Pitch would overwrite our parameters
+            for v in (0, 1): assert r.msg(u, 7, v) == ([u, 7, v, 0], [])
             r.set(u, 2); assert r.msg(u, 6, 1)[0] == [u, 6, 1, 0]
     if part == 1:                                                        # Freeze, filter, labels, type change, effect ON / OFF, the crusher's number
         flag = ("flag", 3, 0x10)
