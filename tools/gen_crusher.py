@@ -11,6 +11,8 @@ WHAT IT DOES
   to 1.5 kHz + fewer bits). Amount = PARAMETER knob while the Parameter button is ON (left clean, right maximum); button OFF: the knob is the filter, the amount stays.
   Same pick-up rules as the Echo feedback: the amount changes only after the knob moved by 4 steps, and afterwards the filter stays open until the knob passes its centre.
   Amount per unit, remembered until power off, start value 50 %.
+  Display (V31): the time line shows the type ("HIGHS", "BITS", "LO-FI") where the beat was and the number of bits ("6 BIT") where the milliseconds were. The full main-screen redraw is
+  asked for when the knob changes the shown number. The BEAT buttons change the type in ms mode too and never reach the end of the beat list.
   The menu text "3.Trans" becomes "3.Crusher" (same length field, RAM copy only).
 Install: blob at flash 0xE2000 -> RAM, called from the mixer-ext installer after the Echo feedback (normal mode only). Its filter wrapper sits in front of ef_flt.
 
@@ -24,6 +26,7 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
 import gen_echofb as B  # noqa: E402
+import gen_disp_ext as X  # noqa: E402
 
 E, M, F, ORIG = B.E, B.M, B.F, B.ORIG
 CR_FLASH = 0xE2000
@@ -35,6 +38,9 @@ FS_IDX = 0x0C021C3A                              # 0 = 44.1, 1 = 48, 2 = 96 kHz
 DSP = 0x10019190                                 # + 32 * unit: +4 rate, +16 step
 HI, LO, MOVE, START = 131, 124, 4, 128
 NAME_A, NAME_OLD, NAME_NEW = 0x0C0BD7B0, b" 3.Trans   \0", b" 3.Crusher \0"
+TXT = M.XSYM("txt")                              # mixer-ext's text draw wrapper (SEND/RTN label), in the literal SLOT_TXT; only used by the time line of the full redraw
+ACC = X.SYM("acc_fn")                            # disp-ext's ms step ramp in front of Denon's time/beat step function
+BEAT_STR, BEAT_N, VAL_BUF, STR_MS = 0x0C0BD858, 13 * 8, 0x0C4CB008, 0x0C0BD94C
 N = 128                                          # table steps, index = knob / 2
 HIGHS, BITS, LOFI = 0, 1, 2
 
@@ -42,11 +48,19 @@ HIGHS, BITS, LOFI = 0, 1, 2
 def amount(i): return i / (N - 1)
 
 
+def bits(ty, i):
+    k = amount(i)
+    return {HIGHS: 16 - 12.5 * k ** .5, BITS: 16 - 14 * k ** .5, LOFI: 16 - 12 * k ** .6}[ty]
+
+
+def label(ty, i): return b"%2d BIT\0\0" % round(bits(ty, i))
+
+
 def par(ty, i):
     """(rate / fs at 48 kHz, step relative to the peak; negative = keep the highs)"""
     k = amount(i)
     if k == 0: return 1.0, 0.0
-    b = {HIGHS: 16 - 12.5 * k ** .5, BITS: 16 - 13 * k ** .5, LOFI: 16 - 12 * k ** .6}[ty]
+    b = bits(ty, i)
     rate = {HIGHS: (8 / 48) ** k, BITS: 1.0, LOFI: (1.5 / 48) ** k}[ty]
     s = 2 ** (1 - b) / 0.7                       # the demo's loop peaked at 0.7 of full scale
     return rate, -s if ty == HIGHS else s
@@ -74,7 +88,7 @@ cp:     mov.l   @r1+,r0
         bf      cp
         mova    slots,r0
         mov     r0,r9
-        mov     #{len(F.FILTER_SLOTS) + 4},r8
+        mov     #{len(F.FILTER_SLOTS) + 6},r8
 ps:     mov.l   @r9+,r3
         mov.l   @r9+,r10
         mov.l   @r9+,r2
@@ -119,6 +133,8 @@ L_dstu: .long   {CR_RAM + 0x20000000:#x}
 L_nw:   .long   (blob_end - cr_start) / 4
 L_unc:  .long   0x20000000
 slots:  .long   {COPY_SLOT:#x}, {MSG_COPY:#x}, {CR_RAM:#x} + cr_copy - cr_start
+        .long   {M.SLOT_TXT:#x}, {TXT:#x}, {CR_RAM:#x} + cr_txt - cr_start
+        .long   {X.LIT_DEFA:#x}, {ACC:#x}, {CR_RAM:#x} + cr_beat - cr_start
 {chr(10).join(f"        .long   {a:#x}, {EF_FLT:#x}, {CR_RAM:#x} + cr_flt - cr_start" for a in F.FILTER_SLOTS)}
 {chr(10).join(f"        .long   {NAME_A + k:#x}, {F.be32(NAME_OLD, k):#x}, {F.be32(NAME_NEW, k):#x}" for k in (0, 4, 8))}
 
@@ -178,6 +194,130 @@ p_x:    mov     r9,r0
         lds.l   @r15+,pr
         rts
         nop
+
+cr_lab:                                 ! r4 = unit -> r0 = number of bits to show, r1 = type (beat index modulo 3); uses r0..r3
+        mov.l   Q_beat,r1
+        tst     r4,r4
+        bt      l_u
+        add     #68,r1
+l_u:    mov.b   @r1,r1
+        extu.b  r1,r1
+        mov     #3,r3
+l_m:    cmp/hs  r3,r1
+        bf      l_t
+        add     #-3,r1
+        bra     l_m
+        nop
+l_t:    mov     r1,r2                   ! type * 256 + knob
+        shll8   r2
+        mov.l   Q_amt,r3
+        add     r4,r3
+        mov.b   @r3,r0
+        extu.b  r0,r0
+        add     r0,r2
+        mov.l   Q_bits,r3
+        add     r2,r3
+        mov.b   @r3,r0
+        rts
+        nop
+
+cr_txt:                                 ! time-line text: r4 string, r5 x, r6 y, r7 colour (in front of mixer-ext's txt)
+        mov     #0,r3
+        mov.l   Q_161,r1
+        cmp/hs  r1,r5                   ! x >= 161: unit 2
+        bf      x_u
+        mov     #1,r3
+x_u:    mov.l   Q_type,r1
+        add     r3,r1
+        mov.b   @r1,r0
+        cmp/eq  #2,r0
+        bf      x_go
+        mov.l   Q_ms,r0
+        cmp/eq  r0,r4
+        bt      x_no                    ! "ms": not drawn
+        mov.l   Q_buf,r0
+        cmp/eq  r0,r4
+        bt      x_val
+        mov.l   Q_str,r1                ! one of the beat texts?
+        mov     r4,r0
+        sub     r1,r0
+        mov     #{BEAT_N},r1
+        cmp/hs  r1,r0
+        bt      x_go
+        sts.l   pr,@-r15
+        mov     r3,r4
+        bsr     cr_lab
+        nop
+        lds.l   @r15+,pr
+        shll2   r1
+        shll    r1
+        mov.l   Q_names,r4
+        add     r1,r4
+x_go:   mov.l   Q_txt,r1
+        jmp     @r1
+        nop
+x_no:   rts
+        nop
+x_val:  sts.l   pr,@-r15
+        mov     r3,r4
+        bsr     cr_lab
+        nop
+        lds.l   @r15+,pr
+        mov.l   Q_shown,r1
+        add     r4,r1
+        mov.b   r0,@r1                  ! remember what the screen shows
+        shll2   r0
+        shll    r0
+        mov.l   Q_strs,r4
+        add     r0,r4
+        add     #11,r5                  ! right edge where "ms" ended
+        bra     x_go
+        nop
+
+cr_beat:                                ! time/beat step: r4 unit, r5 mode (0 = ms, 1 = beat, 2 = recompute), r6 direction, r7 step, two stack words
+        mov     #1,r0
+        cmp/hi  r0,r4
+        bt      b_go
+        cmp/hi  r0,r5                   ! recompute: Denon's
+        bt      b_go
+        mov.l   Q_type,r1
+        add     r4,r1
+        mov.b   @r1,r0
+        cmp/eq  #2,r0
+        bf      b_go
+        mov     #1,r5                   ! a press always selects the next / previous type
+        mov     #1,r7
+        mov.l   Q_beat,r1
+        tst     r4,r4
+        bt      b_u
+        add     #68,r1
+b_u:    mov.b   @r1,r0
+        extu.b  r0,r0
+        mov     #3,r3
+b_m:    cmp/hs  r3,r0
+        bf      b_t
+        add     #-3,r0
+        bra     b_m
+        nop
+b_t:    add     #3,r0                   ! same type in the middle of the list: 3..5
+        mov.b   r0,@r1
+b_go:   mov.l   Q_acc,r1
+        jmp     @r1
+        nop
+        .align  2
+Q_beat: .long   {BEAT:#x}
+Q_amt:  .long   {CR_RAM:#x} + amt - cr_start
+Q_bits: .long   {CR_RAM:#x} + bitn - cr_start
+Q_161:  .long   161
+Q_type: .long   {TYPE:#x}
+Q_ms:   .long   {STR_MS:#x}
+Q_buf:  .long   {VAL_BUF:#x}
+Q_str:  .long   {BEAT_STR:#x}
+Q_names: .long  {CR_RAM:#x} + names - cr_start
+Q_strs: .long   {CR_RAM:#x} + strs - cr_start
+Q_shown: .long  {CR_RAM:#x} + shown - cr_start
+Q_txt:  .long   {TXT:#x}
+Q_acc:  .long   {ACC:#x}
 
 cr_wr:                                  ! write r1 to the DSP word r2 (interrupts masked, like Denon's own callers); keeps r4..r14
         sts.l   pr,@-r15
@@ -346,7 +486,26 @@ f_w:    bsr     cr_par
         add     #16,r2
         bsr     cr_wr
         nop
-        mov.l   @r15+,r9
+        bsr     cr_lab                  ! new number of bits: redraw the main screen
+        nop
+        mov.l   K_shown,r1
+        add     r4,r1
+        mov.b   @r1,r2
+        cmp/eq  r0,r2
+        bt      f_nd
+        mov.l   K_scr,r1
+        mov.l   @r1,r0
+        mov.l   K_main,r1
+        cmp/eq  r0,r1
+        bf      f_nd
+        mov.l   r4,@-r15
+        mov     #3,r4
+        mov     #0x10,r5
+        mov.l   K_setf,r1
+        jsr     @r1
+        nop
+        mov.l   @r15+,r4
+f_nd:   mov.l   @r15+,r9
         mov.l   @r15+,r8
         lds.l   @r15+,pr
 f_open: mov     #127,r5
@@ -387,9 +546,19 @@ K_type: .long   {TYPE:#x}
 K_flag: .long   {FLAG:#x}
 K_hi:   .long   {HI}
 K_256:  .long   256
+K_shown: .long  {CR_RAM:#x} + shown - cr_start
+K_scr:  .long   {M.SCREEN:#x}
+K_main: .long   0x201
+K_setf: .long   {M.SET_FLG:#x}
 ref:    .long   -1, -1
 hold:   .byte   0, 0, 0, 0
 amt:    .byte   {START}, {START}, 0, 0
+shown:  .byte   0, 0, 0, 0
+names:  .ascii  "HIGHS\\0\\0\\0BITS \\0\\0\\0LO-FI\\0\\0\\0"
+strs:
+{chr(10).join(f'        .ascii  "{n:2d} BIT"' + chr(10) + "        .byte   0, 0" for n in range(17))}
+bitn:
+{chr(10).join("        .byte   " + ", ".join(str(round(bits(ty, k // 2))) for k in range(256)) for ty in range(3))}
 tab:
 {chr(10).join("        .long   " + ", ".join(f"{v:#x}" for v in TAB[i:i + 8]) for i in range(0, len(TAB), 8))}
         .align  4
@@ -397,14 +566,14 @@ blob_end:
 """
 CODE, SYMS = F.assemble(ASM)
 SYM = lambda n: CR_RAM + SYMS[n] - SYMS["cr_start"]
-SLOTS = [(COPY_SLOT, MSG_COPY, SYM("cr_copy"))] + [(a, EF_FLT, SYM("cr_flt")) for a in F.FILTER_SLOTS] + [(NAME_A + k, F.be32(NAME_OLD, k), F.be32(NAME_NEW, k)) for k in (0, 4, 8)]
+SLOTS = [(COPY_SLOT, MSG_COPY, SYM("cr_copy")), (M.SLOT_TXT, TXT, SYM("cr_txt")), (X.LIT_DEFA, ACC, SYM("cr_beat"))] + [(a, EF_FLT, SYM("cr_flt")) for a in F.FILTER_SLOTS] + [(NAME_A + k, F.be32(NAME_OLD, k), F.be32(NAME_NEW, k)) for k in (0, 4, 8)]
 assert len(CODE) % 16 == 0 and SYMS["blob_end"] == len(CODE)
 assert set(ORIG[CR_FLASH:CR_FLASH + len(CODE)]) == {0xFF} and B.EF_FLASH + len(B.CODE) <= CR_FLASH and CR_FLASH + len(CODE) <= 0x100000
 assert F.STAGE_LO <= CR_RAM and CR_RAM + len(CODE) <= F.STAGE_HI and B.EF_RAM + len(B.CODE) <= CR_RAM
 assert F.delay_slots_are_nops(CODE[:SYMS["C_ccr1"]], CR_RAM) is None
-assert F.delay_slots_are_nops(CODE[SYMS["cr_par"]:SYMS["K_beat"]], SYM("cr_par")) is None
+assert F.delay_slots_are_nops(CODE[SYMS["cr_par"]:SYMS["Q_beat"]], SYM("cr_par")) is None and F.delay_slots_are_nops(CODE[SYMS["cr_wr"]:SYMS["K_beat"]], SYM("cr_wr")) is None
 assert F.be32(ORIG, F.fl(COPY_SLOT)) == MSG_COPY and ORIG[F.fl(NAME_A):F.fl(NAME_A) + 12] == NAME_OLD
-assert not {a for a, *_ in SLOTS} & ({a for a, *_ in M.CODE_SLOTS} | {a for a, *_ in M.DATA_SL} | {a for a, *_ in E.SLOTS} | {B.COPY_SLOT})
+assert not {a for a, *_ in SLOTS} & ({a for a, *_ in M.CODE_SLOTS} | {a for a, *_ in E.SLOTS} | {B.COPY_SLOT})
 fl = lambda w: struct.unpack(">f", struct.pack(">I", w))[0]
 
 
@@ -416,8 +585,8 @@ class Rig:
         s.mem = F.mem_of(img); s.fs, s.log = 1, []
         s.mem.update({0x20000000 + a: img[a] for f, c in ((B.EF_FLASH, B.CODE), (CR_FLASH, CODE)) for a in range(f, f + len(c))})
         s.mem.update({M.CCR1 + k: b for k, b in enumerate(struct.pack(">I", 0x101))})
-        for a in F.FILTER_SLOTS:
-            E.put(s.mem, a, struct.pack(">I", B.RES_ENTRY))
+        for a, v in [(a, B.RES_ENTRY) for a in F.FILTER_SLOTS] + [(M.SLOT_TXT, TXT), (X.LIT_DEFA, ACC), (M.SCREEN, 0)]:
+            E.put(s.mem, a, struct.pack(">I", v))
         for u in (0, 1): s.set(u, 0, 0, 0)
         s.go(B.EF_FLASH); s.go(CR_FLASH)
 
@@ -428,9 +597,14 @@ class Rig:
                 e.clob()
             return f
 
+        def regs_of(name):
+            def f(e):
+                s.log.append((name, *e.r[4:8])); e.clob()
+            return f
+
         def fs(e):
             e.clob(); e.r[0] = s.fs
-        e = E.EmuG(s.mem, None, {MSG_COPY: rec("copy"), F.UHPI_WRITE: rec("uhpi"), B.RES_ENTRY: rec("filter"), FS_IDX: fs})
+        e = E.EmuG(s.mem, None, {MSG_COPY: rec("copy"), F.UHPI_WRITE: rec("uhpi"), B.RES_ENTRY: rec("filter"), FS_IDX: fs, TXT: regs_of("text"), ACC: regs_of("step"), M.SET_FLG: regs_of("flag")})
         e.r = [0x22220000 + k for k in range(16)]
         e.r[15], e.pr = B.STK, B.RETA
         for k, v in regs.items(): e.r[int(k[1:])] = v
@@ -448,6 +622,7 @@ class Rig:
     def knob(s, u, k):
         """-> (what the filter gets, {DSP address: value})"""
         s.log.clear(); s.go(s.w(F.FILTER_SLOTS[1]), r4=u, r5=k)
+        s.redraw = [x for x in s.log if x[0] == "flag"]; s.log = [x for x in s.log if x[0] != "flag"]
         assert s.log[-1][:2] == ("filter", u) and all(x[0] == "uhpi" and x[3] == 15 and len(x[2]) == 1 for x in s.log[:-1])
         return s.log[-1][2], {x[1]: fl(x[2][0]) for x in s.log[:-1]}
 
@@ -495,7 +670,40 @@ def check():
         r.set(u, 1, 1); assert r.knob(u, 255) == (127, {})             # Echo + button on: the real knob reaches the feedback code ...
         assert set(r.knob(u, 240)[1]) == {B.DSP_FB + 72 * u}           # ... and sets the feedback
         r.set(u, 2, 0); assert r.knob(u, 240) == (127, {}) and r.knob(u, 120) == (120, {}) and r.knob(u, 240) == (240, {})
-    print(f"crusher SH part: {len(CODE)} B blob, {len(SLOTS)} words redirected; types, knob, pick-up, 96 kHz, both units, together with the Echo feedback: OK")
+        # display: type name, bits, no "ms"; other effects untouched
+        cstr = lambda a: bytes(r.mem[a + k] for k in range(8)).split(b"\0")[0].decode()
+
+        def text(a, x):
+            r.log.clear(); r.go(r.w(M.SLOT_TXT), r4=a, r5=161 * u + x, r6=99, r7=0xE505)
+            return [(cstr(t[1]) if CR_RAM <= t[1] < CR_RAM + len(CODE) else t[1], t[2] - 161 * u, *t[3:]) for t in r.log]
+        for beat in range(13):
+            r.set(u, 2, 1, beat)
+            for a in range(BEAT_STR, BEAT_STR + BEAT_N, 8): assert text(a, 26) == [(("HIGHS", "BITS ", "LO-FI")[beat % 3], 26, 99, 0xE505)]
+            assert text(STR_MS, 135) == []
+            for k in range(0, 256, 5 if beat < 3 else 51):
+                r.mem[SYM("amt") + u] = k
+                assert text(VAL_BUF, 92) == [("%2d BIT" % round(bits(beat % 3, k // 2)), 103, 99, 0xE505)] and r.mem[SYM("shown") + u] == round(bits(beat % 3, k // 2))
+        assert text(0x0C0BD000, 26) == [(0x0C0BD000, 26, 99, 0xE505)]
+        for ty in set(range(13)) - {2}:
+            r.set(u, ty)
+            for a in (BEAT_STR + 24, VAL_BUF, STR_MS): assert text(a, 50) == [(a, 50, 99, 0xE505)]
+        # redraw only when the shown number changes, only on the main screen
+        for scr in (0x201, 0x305):
+            E.put(r.mem, M.SCREEN, struct.pack(">I", scr)); r.set(u, 2, 0, 1); r.knob(u, 0); r.set(u, 2, 1); r.knob(u, 0); r.knob(u, 9)
+            text(VAL_BUF, 92); n, last = 0, r.mem[SYM("shown") + u]
+            for k in range(256):
+                r.knob(u, k); new = round(bits(1, k // 2))
+                assert r.redraw == ([("flag", 3, 0x10, *r.redraw[0][3:])] if scr == 0x201 and new != last else []), (k, new, last, r.redraw)
+                if r.redraw: n += 1; text(VAL_BUF, 92); last = new
+            assert n == (15 if scr == 0x201 else 0), n
+        # BEAT buttons: next type in both modes, always from the middle of the list; recompute and other effects untouched
+        for ty in (2, 1):
+            for beat in range(13):
+                for mode in (0, 1, 2):
+                    r.set(u, ty, 0, beat); r.log.clear(); r.go(r.w(X.LIT_DEFA), r4=u, r5=mode, r6=0xFFFFFFFF, r7=20)
+                    mine = ty == 2 and mode < 2
+                    assert r.log == [("step", u, 1 if mine else mode, 0xFFFFFFFF, 1 if mine else 20)] and r.mem[BEAT + 68 * u] == (beat % 3 + 3 if mine else beat)
+    print(f"crusher SH part: {len(CODE)} B blob, {len(SLOTS)} words redirected; types, knob, pick-up, 96 kHz, display, BEAT buttons, both units, together with the Echo feedback: OK")
 
 
 def write_yaml():

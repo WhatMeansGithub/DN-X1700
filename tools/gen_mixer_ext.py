@@ -207,6 +207,9 @@ i_end:  mov.l   L_disp,r1               ! display extension (gen_disp_ext.py, fl
         mov.l   L_cr,r1                 ! bit crusher (gen_crusher.py, flash 0xE2000)
         jsr     @r1
         nop
+        mov.l   L_rv,r1                 ! reverb (gen_reverb.py, flash 0xE4000)
+        jsr     @r1
+        nop
 {CM_CALL}        mov.l   @r15+,r10
         mov.l   @r15+,r9
         mov.l   @r15+,r8
@@ -235,6 +238,7 @@ L_disp: .long   0xDF800
 L_eg:   .long   0xE0000
 L_ef:   .long   0xE1000
 L_cr:   .long   0xE2000
+L_rv:   .long   0xE4000
 {CM_LIT}L_dstc: .long   {EXT_RAM:#x}
 L_dstu: .long   {EXT_RAM + 0x20000000:#x}
 L_nw:   .long   (blob_end - ext_start) / 4
@@ -734,7 +738,11 @@ def image(cue_menu=True):
     img[ef.EF_FLASH:ef.EF_FLASH + len(ef.CODE)] = ef.CODE      # Echo feedback (called after the EFX CUE gate)
     cr = _cr()
     img[cr.CR_FLASH:cr.CR_FLASH + len(cr.CODE)] = cr.CODE      # bit crusher (called after the Echo feedback)
+    rv = _rv()
+    img[rv.RV_FLASH:rv.RV_FLASH + len(rv.CODE)] = rv.CODE      # reverb (called last)
+    img[rv.IMG_FLASH:rv.IMG_FLASH + len(rv.FIMG)] = rv.FIMG      # its DSP code
     if not cue_menu:
+        img[rv.RV_FLASH:rv.RV_FLASH + 4] = bytes.fromhex("000B0009")
         img[cr.CR_FLASH:cr.CR_FLASH + 4] = bytes.fromhex("000B0009")
         img[ef.EF_FLASH:ef.EF_FLASH + 4] = bytes.fromhex("000B0009")   # test only, rts / nop: Filter Control's own tests expect to own its four filter slots
     cm = _cm() if CUE_MENU else None                          # gen_cuemenu.py is a parked local tool, only needed when CUE_MENU is on
@@ -763,6 +771,22 @@ def _ef():
 def _cr():
     import gen_crusher                                           # lazy, like _dx
     return gen_crusher
+
+
+def _rv():
+    import gen_reverb                                            # lazy, like _dx
+    return gen_reverb
+
+
+def _late(slots):
+    """slots without those that a later blob (Echo feedback, crusher, reverb) takes over in its turn"""
+    late = {a for g in (_ef(), _cr(), _rv()) for a, _, _ in g.SLOTS}
+    return [x for x in slots if x[0] not in late]
+
+
+def _final():
+    """last writer of each slot of the later blobs"""
+    return {a: n for g in (_ef(), _cr(), _rv()) for a, _, n in g.SLOTS}.items()
 
 
 def _cm():
@@ -858,7 +882,7 @@ def check():
     def mem_of_mirror(im):                                 # Filter Control's tests run the whole hook, so they need the uncached flash mirror + CCR1 too
         m = _mem_of(im)
         im = bytearray(im)
-        m.update({0x20000000 + a: im[a] for a in list(range(EXT_FLASH, EXT_FLASH + len(EXT_CODE))) + list(range(_dx().DX_FLASH, _dx().DX_FLASH + len(_dx().CODE))) + list(range(_eg().EG_FLASH, _eg().EG_FLASH + len(_eg().CODE))) + list(range(_ef().EF_FLASH, _ef().EF_FLASH + len(_ef().CODE))) + list(range(_cr().CR_FLASH, _cr().CR_FLASH + len(_cr().CODE))) + (list(range(_cm().CM_FLASH, _cm().CM_FLASH + len(_cm().CODE))) if CUE_MENU else [])})
+        m.update({0x20000000 + a: im[a] for a in list(range(EXT_FLASH, EXT_FLASH + len(EXT_CODE))) + list(range(_dx().DX_FLASH, _dx().DX_FLASH + len(_dx().CODE))) + list(range(_eg().EG_FLASH, _eg().EG_FLASH + len(_eg().CODE))) + list(range(_ef().EF_FLASH, _ef().EF_FLASH + len(_ef().CODE))) + list(range(_cr().CR_FLASH, _cr().CR_FLASH + len(_cr().CODE))) + list(range(_rv().RV_FLASH, _rv().RV_FLASH + len(_rv().CODE))) + (list(range(_cm().CM_FLASH, _cm().CM_FLASH + len(_cm().CODE))) if CUE_MENU else [])})
         m.update({CCR1 + k: b for k, b in enumerate(struct.pack(">I", 0x101))})
         return m
     F.HOOK, F.image, F.mem_of = HOOK2, lambda: image(cue_menu=False), mem_of_mirror
@@ -872,7 +896,7 @@ def check():
     def boot(mode, tweak=None):
         ready = lambda a, k: {F.DSP_DONE: 1, F.DSP_CHECK: 0x3EB4AF90}[a]
         mem = F.mem_of(img); mem[F.MODE_BYTE] = mode
-        mem.update({0x20000000 + a: img[a] for a in list(range(EXT_FLASH, EXT_FLASH + len(EXT_CODE))) + list(range(_dx().DX_FLASH, _dx().DX_FLASH + len(_dx().CODE))) + list(range(_eg().EG_FLASH, _eg().EG_FLASH + len(_eg().CODE))) + list(range(_ef().EF_FLASH, _ef().EF_FLASH + len(_ef().CODE))) + list(range(_cr().CR_FLASH, _cr().CR_FLASH + len(_cr().CODE))) + (list(range(_cm().CM_FLASH, _cm().CM_FLASH + len(_cm().CODE))) if CUE_MENU else [])})     # uncached flash mirror
+        mem.update({0x20000000 + a: img[a] for a in list(range(EXT_FLASH, EXT_FLASH + len(EXT_CODE))) + list(range(_dx().DX_FLASH, _dx().DX_FLASH + len(_dx().CODE))) + list(range(_eg().EG_FLASH, _eg().EG_FLASH + len(_eg().CODE))) + list(range(_ef().EF_FLASH, _ef().EF_FLASH + len(_ef().CODE))) + list(range(_cr().CR_FLASH, _cr().CR_FLASH + len(_cr().CODE))) + list(range(_rv().RV_FLASH, _rv().RV_FLASH + len(_rv().CODE))) + (list(range(_cm().CM_FLASH, _cm().CM_FLASH + len(_cm().CODE))) if CUE_MENU else [])})     # uncached flash mirror
         mem.update({CCR1 + k: b for k, b in enumerate(struct.pack(">I", 0x101))})
         if tweak:
             tweak(mem)
@@ -889,9 +913,9 @@ def check():
         assert all(e.rd(EXT_RAM + k, 1) == 0 for k in range(0, len(EXT_CODE), 64)), "ext blob copied in a non-normal mode"
         print(f"boot, mode {mode}: OK (ext not installed, both slots keep Denon's value)")
     e = boot(0)
-    assert all(e.rd(a, 4) == n for a, _, n in DATA_SL)
-    assert all(e.rd(a, 4) == n and e.rd(a + 0x20000000, 4) == n for a, _, n in CODE_SLOTS)
-    assert all(e.rd(a, 4) == n and e.rd(a + 0x20000000, 4) == n for a, _, n in _ef().SLOTS[:1] + _cr().SLOTS)      # Echo feedback, and the crusher in front of its filter entry
+    assert all(e.rd(a, 4) == n for a, _, n in _late(DATA_SL))
+    assert all(e.rd(a, 4) == n and e.rd(a + 0x20000000, 4) == n for a, _, n in _late(CODE_SLOTS))
+    assert all(e.rd(a, 4) == n and e.rd(a + 0x20000000, 4) == n for a, n in _final())      # Echo feedback, crusher, reverb: the last one in each chain
     assert e.rd(CCR1, 4) == 0x901, hex(e.rd(CCR1, 4))                      # ICF set, ICE + OCE kept, OCF never set
     assert bytes(e.rd(EXT_RAM + k, 1) for k in range(len(EXT_CODE))) == EXT_CODE
     assert bytes(e.rd(EXT_RAM + 0x20000000 + k, 1) for k in range(len(EXT_CODE))) == EXT_CODE
