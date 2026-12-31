@@ -73,6 +73,8 @@ The DSP program is not changed, and neither is anything the stick update depends
 
 - Code and tests: [`tools/gen_efxgate.py`](../tools/gen_efxgate.py). Its output is [`patches/ext/203-efx-cue-gate.yaml`](../patches/ext/203-efx-cue-gate.yaml).
 - It needs Filter Control and Extra Fixes & Features, whose start-up code installs it.
-- V28 is not in the web tool yet. The web tool's Extra Fixes & Features build is V26, where Echo and Reverb still refuse EFX CUE while off.
+- V28 is in the web tool's Extra Fixes & Features build since 2026-12-31. Images made before that are V26, where Echo and Reverb still refuse EFX CUE while off.
+- The web tool's image has a different checksum from the V28 that was flashed, because the browser compresses the DSP program differently. The unpacked DSP
+  program and everything outside that package and the checksum word are identical.
 - V27's code is in commit `f5faa14`. Checksums of both images are in the [flash log](flash-log.md).
 - The lesson for other patches: trace and test from the button press, not from the state you expect the press to create.

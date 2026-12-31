@@ -1,4 +1,4 @@
-# Extra Fixes & Features (V26)
+# Extra Fixes & Features (V28)
 
 Optional extras for the effect section, on top of [Filter Control](filter-control.md). Everything here is
 **tested by one owner on one unit**. Same warning as for everything in this repository: flashing can permanently damage the
@@ -29,8 +29,8 @@ with the effect off does not leak a burst into the external effect.
 
 **Effect tails on Delay.** Turning a Delay off lets its repeats ring out, like Echo and Reverb already did.
 
-**EFX CUE on more effects.** With the effect off, EFX CUE now pre-listens the other effect types too, not just Delay. Echo and Reverb
-still refuse the button while they are off in this build (V26); the fix is V28, not in the web tool yet: [efx-cue.md](efx-cue.md).
+**EFX CUE on every effect.** With the effect off, EFX CUE now pre-listens every effect type, not just Delay. Echo and Reverb were added in
+V28: [how that works, and why the first attempt did not](efx-cue.md). Switching Echo or Reverb off also switches its EFX CUE off, as on Denon's firmware.
 (Exception: SEND/RTN in Insert with the effect off sends nothing to the external effect, which is what avoids the burst above.)
 
 **Time line.** The time bar is scaled to each effect's own range (it used to be scaled to 65 s, so it looked nearly empty for
@@ -40,7 +40,7 @@ effects that stop at 8 s), and the millisecond buttons accelerate when held.
 
 - The SH-2A program code is patched **in RAM at start-up**, in normal mode only. Nothing the stick update depends on is changed
   (checked at build time by `tools/guard_update_path.py`), Version UP Mode is untouched, and no flash is written at run time.
-  The extra code lives in unused flash (0xDF000 and 0xDF800) and is started from Filter Control's start-up hook, so **this needs Filter Control**.
+  The extra code lives in unused flash (0xDF000, 0xDF800 and 0xE0000) and is started from Filter Control's start-up hook, so **this needs Filter Control**.
 - The send level is a small DSP routine appended to the mixer's DSP program: after Denon's fader/send stage it multiplies the
   EFX1/EFX2 send buffers by a smoothed gain (no zipper noise, fast fall when closing). The master reaches the external effect over
   a different path (message 0x52); the routine scales that feed too. It does nothing when the level is 1.0.
@@ -59,6 +59,6 @@ effects that stop at 8 s), and the millisecond buttons accelerate when held.
 
 ## Build
 
-`tools/gen_dsp_sendlvl.py` (DSP, needs the tic6x binutils), `tools/gen_mixer_ext.py` and `tools/gen_disp_ext.py` (SH side, need
+`tools/gen_dsp_sendlvl.py` (DSP, needs the tic6x binutils), `tools/gen_mixer_ext.py`, `tools/gen_disp_ext.py` and `tools/gen_efxgate.py` (SH side, need
 sh-elf binutils) generate the patch data from your own copy of Denon's firmware. The DSP patch contains Denon's bytes and is therefore
 never committed.

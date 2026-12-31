@@ -284,14 +284,14 @@
               The same fix, plus extra settings for the Parameters filter in the Utility menu.</span></label>
             <label id="extraslabel"><input type="radio" name="edition" value="extras">
               <span><strong>USB fix + Filter Control + Extra fixes &amp; features</strong><br>
-              Adds a real Parallel mode for SEND/RTN (also on the master), tails for Delay, EFX CUE with the effect off (not yet for Echo and Reverb) and a better time bar. Needs Filter Control, so it includes it.</span></label>
+              Adds a real Parallel mode for SEND/RTN (also on the master), tails for Delay, EFX CUE for every effect and a better time bar. Needs Filter Control, so it includes it.</span></label>
           </fieldset>
           <div class="callout info" id="extrasinfo" hidden>
             <strong>Extra fixes &amp; features</strong>
             <ul class="rows">
               <li><strong>SEND/RTN Parallel:</strong> with an effect unit on SEND/RTN, the PARAMETER ON/OFF button switches between Insert (Denon's) and Parallel. In Parallel the dry signal stays at full level, <strong>DRY/WET is the send level</strong> to your external effect, and the return is always open, so tails ring out. It works on channels and on the master, and switching Insert to Parallel with the effect off does not leak a burst into the external effect.</li>
               <li><strong>Tails for Delay:</strong> turning a Delay off lets its repeats ring out, like Echo and Reverb.</li>
-              <li><strong>EFX CUE with the effect off</strong>, for every effect except Echo and Reverb. (SEND/RTN in Insert with the effect off sends nothing to the external effect, which is what avoids the burst above.)</li>
+              <li><strong>EFX CUE for every effect</strong> while the effect is off, now including Echo and Reverb. Switching Echo or Reverb off also switches its EFX CUE off, as on Denon's firmware; press it again to listen. (SEND/RTN in Insert with the effect off sends nothing to the external effect, which is what avoids the burst above.)</li>
               <li><strong>Time line:</strong> the time bar fits each effect's own range, and the millisecond buttons speed up when held.</li>
             </ul>
             <p style="margin-top:10px">Tested by one owner on one unit; mic INS was not touched. <strong>This one also adds a small program to the mixer's DSP</strong> (the Filter Control and USB builds do not), so it carries a little more risk. If the mixer starts without audio, flash the USB-only build back: Version UP Mode and the stick update are not touched (checked at build time). The file is built in your browser; it takes a few seconds. <a href="https://github.com/WhatMeansGithub/DN-X1700/blob/master/docs/extra-fixes-features.md" target="_blank" rel="noopener">Details</a>.</p>
