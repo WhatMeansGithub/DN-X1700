@@ -23,7 +23,7 @@ WHAT THIS DOES (SH only, no DSP change)
   Echo/Reverb cue is held drops the feed until the next cue press [H, untested].
 Install: blob at flash 0xE0000 (erased) -> RAM; called once from the mixer-ext installer after the display extension (normal mode only); each word is rewritten only if it
   still holds Denon's value. Needs Filter Control (same hook chain as the other extensions).
-[H] that the Echo/Reverb cores produce output when fed while OFF (their tails show that they keep running).
+[C] the effect cores produce output when fed while OFF: V28 confirmed on the mixer by the owner (2026-12-31). Full story: docs/efx-cue.md
 
 usage: gen_efxgate.py     build + check + write patches/ext/203-efx-cue-gate.yaml  (needs SH_ELF_BIN like gen_mixer_ext.py)
 """

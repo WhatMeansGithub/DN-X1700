@@ -256,7 +256,7 @@ each setting does, how it works and what has not been verified: [docs/filter-con
 ## Extra Fixes & Features
 
 **Optional, on top of Filter Control:** a real **Parallel mode for SEND/RTN** (DRY/WET becomes the send level to your external effect,
-the return stays open so tails ring out, works on channels and on the master), **tails for Delay**, **EFX CUE for every effect**,
+the return stays open so tails ring out, works on channels and on the master), **tails for Delay**, **EFX CUE with the effect off** (not yet for Echo and Reverb, see [docs/efx-cue.md](docs/efx-cue.md)),
 and a time bar that fits each effect's range. The PARAMETER ON/OFF button of a SEND/RTN unit switches Insert/Parallel. **Tested by one
 owner on one unit.** It changes the mixer's DSP program (not only the SH code), so it carries a little more risk than the other builds,
 but the stick update path is untouched and verified byte-identical at build time. Pick it in step 3 of the web tool (built in

@@ -29,7 +29,8 @@ with the effect off does not leak a burst into the external effect.
 
 **Effect tails on Delay.** Turning a Delay off lets its repeats ring out, like Echo and Reverb already did.
 
-**EFX CUE on every effect.** With the effect off, EFX CUE now pre-listens every effect type, not just Delay/Echo/Reverb.
+**EFX CUE on more effects.** With the effect off, EFX CUE now pre-listens the other effect types too, not just Delay. Echo and Reverb
+still refuse the button while they are off in this build (V26); the fix is V28, not in the web tool yet: [efx-cue.md](efx-cue.md).
 (Exception: SEND/RTN in Insert with the effect off sends nothing to the external effect, which is what avoids the burst above.)
 
 **Time line.** The time bar is scaled to each effect's own range (it used to be scaled to 65 s, so it looked nearly empty for
