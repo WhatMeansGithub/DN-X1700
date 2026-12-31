@@ -462,6 +462,7 @@ def check():
     img2 = bytearray(img); img2[M.EXT_FLASH:M.EXT_FLASH + len(code2)] = code2
     img2[0xDFC00:0xDFC04] = bytes.fromhex('000B0009')      # the CUE menu blob (gen_cuemenu.py) is called after this one: stub it here
     img2[0xE0000:0xE0004] = bytes.fromhex('000B0009')      # the EFX CUE gate (gen_efxgate.py) is called after this one: stub it here
+    img2[0xE1000:0xE1004] = bytes.fromhex('000B0009')      # Echo feedback (gen_echofb.py), likewise
     m = mem_of(img2); m.update({0x20000000 + a: img2[a] for a in range(M.EXT_FLASH, M.EXT_FLASH + len(code2))})
     e, before, stop = run(M.EXT_FLASH, m, stubs=M.stubs([]))
     assert stop == RETA and e.pr == RETA and e.r[15] == STK and e.r[8:15] == before[8:15]
